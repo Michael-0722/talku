@@ -67,6 +67,36 @@ class CallRepository {
     return List<Map<String, dynamic>>.from(rows.reversed);
   }
 
+  /// Watches all inserts and status updates for calls between the current user
+  /// and [partnerId] so chat timelines update live during and after calls.
+  RealtimeChannel? subscribeToPartnerCalls({
+    required String partnerId,
+    required void Function() onChanged,
+  }) {
+    final myId = _myId;
+    if (!SupabaseService.isReady || myId == null) return null;
+
+    final pair = [myId, partnerId]..sort();
+    return SupabaseService.client
+        .channel('calls:${pair[0]}_${pair[1]}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'calls',
+          callback: (payload) {
+            final row = payload.newRecord.isNotEmpty
+                ? payload.newRecord
+                : payload.oldRecord;
+            final caller = row['caller_id'] as String?;
+            final callee = row['callee_id'] as String?;
+            final belongs = (caller == myId && callee == partnerId) ||
+                (caller == partnerId && callee == myId);
+            if (belongs) onChanged();
+          },
+        )
+        .subscribe();
+  }
+
   /// Watches status updates for a specific call (e.g. callee declining or hanging up).
   RealtimeChannel? subscribeCallStatus({
     required String callId,

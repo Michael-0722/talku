@@ -4,6 +4,8 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:just_audio/just_audio.dart';
@@ -11,17 +13,20 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:talku/core/theme/talku_colors.dart';
+import 'package:talku/core/widgets/talku_avatar.dart';
 import 'package:talku/features/calls/data/call_repository.dart';
-import 'package:talku/features/calls/presentation/call_screen.dart';
+import 'package:talku/features/calls/presentation/active_call_overlay.dart';
 import 'package:talku/features/chat/data/chat_repository.dart';
+import 'package:talku/features/chat/data/chat_sound_service.dart';
 import 'package:talku/features/chat/data/presence_service.dart';
 import 'package:talku/features/chat/domain/chat_message.dart';
+import 'package:talku/features/chat/presentation/chat_info_screen.dart';
 import 'package:talku/features/chat/presentation/media_viewer_screen.dart';
 import 'package:talku/features/chat/presentation/voice_note_widgets.dart';
 import 'package:talku/services/supabase_service.dart';
 
-/// 1-on-1 chat screen with Supabase Realtime messages, merged call history,
-/// Presence typing indicators, cross-platform photo & voice-note uploads.
+/// 1-on-1 chat screen with clustered message rhythm, live theme tinting,
+/// structured reply quotes, floating reaction badges, and P2P calls.
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
     super.key,
@@ -42,6 +47,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final _textController = TextEditingController();
   final _scrollController = ScrollController();
   final _chatRepo = ChatRepository();
+  final _soundService = ChatSoundService();
   final _callRepo = CallRepository();
   final _presenceService = PresenceService();
   final _imagePicker = ImagePicker();
@@ -49,6 +55,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final _audioPlayer = AudioPlayer();
 
   RealtimeChannel? _messagesChannel;
+  RealtimeChannel? _callsChannel;
   StreamSubscription<PlayerState>? _playerSub;
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration?>? _durationSub;
@@ -64,8 +71,24 @@ class _ChatScreenState extends State<ChatScreen> {
   List<double> _liveAmplitudes = List<double>.filled(18, 0.25);
   final List<double> _recordedPeaks = [];
   bool _isPartnerTyping = false;
+  int _lastDraftLength = 0;
   bool _isLoading = false;
   bool _isUploadingMedia = false;
+  Color _chatThemeColor = TalkuColors.deepEmerald;
+  String _quickEmoji = '👍';
+  bool _isMuted = false;
+  late String _partnerDisplayName = widget.partnerName;
+  ChatMessage? _selectedMessage;
+  ChatMessage? _replyingTo;
+  final Map<String, String> _reactions = {};
+  static const List<String> _reactionEmojis = [
+    '❤️',
+    '😂',
+    '🔥',
+    '👍',
+    '😮',
+    '😢',
+  ];
 
   late List<ChatMessage> _messages;
 
@@ -97,53 +120,100 @@ class _ChatScreenState extends State<ChatScreen> {
 
     if (_isLive) {
       _initRealtimeChat();
+    } else {
+      _jumpToBottom();
     }
+  }
+
+  ChatMessage _mapCallRowToMessage(Map<String, dynamic> row, String? myId) {
+    final startedRaw = row['started_at'] as String?;
+    final endedRaw = row['ended_at'] as String?;
+    final started =
+        startedRaw != null ? DateTime.tryParse(startedRaw)?.toLocal() : null;
+    final ended =
+        endedRaw != null ? DateTime.tryParse(endedRaw)?.toLocal() : null;
+    final isVideo = row['call_type'] == 'video';
+    final status = (row['status'] as String?) ?? 'ended';
+    final isMe = row['caller_id'] == myId;
+    final timeStr = started != null ? DateFormat('h:mm a').format(started) : '';
+    final typeWord = isVideo ? 'video' : 'audio';
+    final dirWord = isMe ? 'Outgoing' : 'Incoming';
+
+    String label;
+    if (status == 'ringing') {
+      label = isMe ? 'Calling ($typeWord)...' : 'Incoming $typeWord call...';
+    } else if (status == 'active') {
+      label = 'Ongoing $typeWord call';
+    } else if (status == 'missed') {
+      label = 'Missed $typeWord call';
+    } else if (status == 'declined') {
+      label = 'Declined $typeWord call';
+    } else if (started != null && ended != null) {
+      label =
+          '$dirWord $typeWord call ended · ${_formatHumanCallDuration(ended.difference(started))}';
+    } else {
+      label = '$dirWord $typeWord call ended';
+    }
+
+    final sortTime = (ended != null &&
+            (status == 'ended' || status == 'missed' || status == 'declined'))
+        ? ended
+        : started;
+
+    return ChatMessage(
+      id: 'call_${row['id']}',
+      isMe: isMe,
+      type: ChatMessageType.callEvent,
+      text: label,
+      durationLabel: status,
+      timestamp: timeStr,
+      createdAt: sortTime,
+    );
+  }
+
+  Future<void> _refreshCallHistory() async {
+    if (!_isLive) return;
+    final partnerId = widget.partnerId!;
+    final myId = SupabaseService.client.auth.currentUser?.id;
+    try {
+      final calls = await _callRepo.fetchCallHistory(partnerId: partnerId);
+      if (!mounted) return;
+      final callEvents =
+          calls.map((row) => _mapCallRowToMessage(row, myId)).toList();
+      final nonCallMessages = _messages
+          .where((m) => m.type != ChatMessageType.callEvent)
+          .toList();
+      final combined = [...nonCallMessages, ...callEvents]
+        ..sort((a, b) {
+          final at = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final bt = b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+          return at.compareTo(bt);
+        });
+      setState(() => _messages = combined);
+      ChatRepository.setCachedMessages(partnerId, combined);
+      _scrollToBottom();
+    } catch (_) {}
   }
 
   Future<void> _initRealtimeChat() async {
     final partnerId = widget.partnerId!;
     final myId = SupabaseService.client.auth.currentUser?.id;
-    setState(() => _isLoading = true);
+    final cached = ChatRepository.getCachedMessages(partnerId);
+    if (cached != null && cached.isNotEmpty) {
+      // Stale-while-revalidate: render cached chat immediately with zero spinner.
+      setState(() {
+        _messages = cached;
+        _isLoading = false;
+      });
+      _jumpToBottom();
+    } else {
+      setState(() => _isLoading = true);
+    }
     try {
       final history = await _chatRepo.fetchMessages(partnerId: partnerId);
       final calls = await _callRepo.fetchCallHistory(partnerId: partnerId);
-      final callEvents = calls.map((row) {
-        final startedRaw = row['started_at'] as String?;
-        final endedRaw = row['ended_at'] as String?;
-        final started =
-            startedRaw != null ? DateTime.tryParse(startedRaw)?.toLocal() : null;
-        final ended =
-            endedRaw != null ? DateTime.tryParse(endedRaw)?.toLocal() : null;
-        final isVideo = row['call_type'] == 'video';
-        final status = (row['status'] as String?) ?? 'ended';
-        final isMe = row['caller_id'] == myId;
-        final timeStr = started != null ? DateFormat.Hm().format(started) : '';
-        final typeLabel = isVideo ? 'Video Call' : 'Audio Call';
-
-        String label;
-        if (status == 'missed') {
-          label = 'Missed $typeLabel';
-        } else if (status == 'declined') {
-          label = 'Declined $typeLabel';
-        } else if (started != null && ended != null) {
-          final diff = ended.difference(started);
-          final mins = diff.inMinutes.toString().padLeft(2, '0');
-          final secs = (diff.inSeconds % 60).toString().padLeft(2, '0');
-          label = '$typeLabel · $mins:$secs';
-        } else {
-          label = typeLabel;
-        }
-
-        return ChatMessage(
-          id: 'call_${row['id']}',
-          isMe: isMe,
-          type: ChatMessageType.callEvent,
-          text: label,
-          durationLabel: status,
-          timestamp: timeStr,
-          createdAt: started,
-        );
-      }).toList();
+      final callEvents =
+          calls.map((row) => _mapCallRowToMessage(row, myId)).toList();
 
       final combined = [...history, ...callEvents]
         ..sort((a, b) {
@@ -152,9 +222,10 @@ class _ChatScreenState extends State<ChatScreen> {
           return at.compareTo(bt);
         });
 
+      ChatRepository.setCachedMessages(partnerId, combined);
       if (mounted) {
         setState(() => _messages = combined);
-        _scrollToBottom();
+        _jumpToBottom();
       }
       await _chatRepo.markConversationRead(partnerId);
     } finally {
@@ -167,8 +238,10 @@ class _ChatScreenState extends State<ChatScreen> {
         if (!mounted) return;
         if (_messages.any((m) => m.id == msg.id)) return;
         setState(() => _messages.add(msg));
+        ChatRepository.setCachedMessages(partnerId, _messages);
         _scrollToBottom();
         if (!msg.isMe) {
+          unawaited(_soundService.playReceive());
           _chatRepo.markConversationRead(partnerId);
         }
       },
@@ -176,10 +249,19 @@ class _ChatScreenState extends State<ChatScreen> {
         if (!mounted) return;
         final idx = _messages.indexWhere((m) => m.id == messageId);
         if (idx == -1) return;
+        final wasUnread = !_messages[idx].isRead;
         setState(() {
           _messages[idx] = _messages[idx].copyWith(isRead: true);
         });
+        if (wasUnread) {
+          unawaited(_soundService.playSeen());
+        }
       },
+    );
+
+    _callsChannel = _callRepo.subscribeToPartnerCalls(
+      partnerId: partnerId,
+      onChanged: _refreshCallHistory,
     );
 
     _presenceService.joinTypingChannel(
@@ -195,37 +277,37 @@ class _ChatScreenState extends State<ChatScreen> {
       id: '1',
       isMe: false,
       type: ChatMessageType.text,
-      text: 'Hey! Free for a quick call in 5?',
-      timestamp: '23:41',
+      text: 'Hey! Just got home from work.',
+      timestamp: '9:35 PM',
     ),
     ChatMessage(
       id: '2',
-      isMe: true,
+      isMe: false,
       type: ChatMessageType.text,
-      text: 'Yep, just wrapping up! Send me a ring whenever ready.',
-      timestamp: '23:42',
+      text: 'Free for a quick call tonight?',
+      timestamp: '9:35 PM',
     ),
     ChatMessage(
       id: '3',
-      isMe: false,
-      type: ChatMessageType.audio,
-      durationLabel: '0:12',
-      timestamp: '23:43',
+      isMe: true,
+      type: ChatMessageType.text,
+      text: 'Yep, give me two minutes',
+      timestamp: '9:36 PM',
     ),
     ChatMessage(
       id: '4',
-      isMe: false,
-      type: ChatMessageType.image,
-      text: 'Sunset from the walk earlier',
-      timestamp: '23:44',
+      isMe: true,
+      type: ChatMessageType.audio,
+      durationLabel: '0:08',
+      timestamp: '9:36 PM',
     ),
     ChatMessage(
       id: '5',
       isMe: true,
       type: ChatMessageType.callEvent,
-      text: 'Video Call · 04:18',
+      text: 'Outgoing audio call ended · 4m 12s',
       durationLabel: 'ended',
-      timestamp: '23:50',
+      timestamp: '9:41 PM',
     ),
   ];
 
@@ -234,22 +316,69 @@ class _ChatScreenState extends State<ChatScreen> {
     _recordTimer?.cancel();
     _ampTimer?.cancel();
     _messagesChannel?.unsubscribe();
+    _callsChannel?.unsubscribe();
     _presenceService.leaveTyping();
     _playerSub?.cancel();
     _positionSub?.cancel();
     _durationSub?.cancel();
     _audioPlayer.dispose();
     _audioRecorder.dispose();
+    unawaited(_soundService.dispose());
     _textController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
-  String _nowLabel() {
-    final now = TimeOfDay.now();
-    final h = now.hour.toString().padLeft(2, '0');
-    final m = now.minute.toString().padLeft(2, '0');
-    return '$h:$m';
+  String _nowLabel() => DateFormat('h:mm a').format(DateTime.now());
+
+  static String _formatHumanCallDuration(Duration diff) {
+    final mins = diff.inMinutes;
+    final secs = diff.inSeconds % 60;
+    if (mins > 0) {
+      return secs > 0 ? '${mins}m ${secs}s' : '${mins}m';
+    }
+    return '${secs}s';
+  }
+
+  static String _humanizeMmSs(String raw) {
+    final parts = raw.split(':');
+    if (parts.length == 2) {
+      final mins = int.tryParse(parts[0]) ?? 0;
+      final secs = int.tryParse(parts[1]) ?? 0;
+      if (mins > 0) {
+        return secs > 0 ? '${mins}m ${secs}s' : '${mins}m';
+      }
+      return '${secs}s';
+    }
+    return raw;
+  }
+
+  String _dateSeparatorLabel(ChatMessage msg) {
+    final dt = msg.createdAt;
+    if (dt == null) {
+      return msg.timestamp.isNotEmpty ? 'Today, ${msg.timestamp}' : 'Today';
+    }
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final msgDay = DateTime(dt.year, dt.month, dt.day);
+    final diffDays = today.difference(msgDay).inDays;
+    final timePart = DateFormat('h:mm a').format(dt);
+
+    if (diffDays <= 0) return 'Today, $timePart';
+    if (diffDays == 1) return 'Yesterday, $timePart';
+    if (dt.year == now.year) return '${DateFormat('MMM d').format(dt)}, $timePart';
+    return '${DateFormat('MMM d, y').format(dt)}, $timePart';
+  }
+
+  bool _hasLongTimeGap(DateTime? a, DateTime? b) {
+    if (a == null || b == null) return false;
+    return b.difference(a).inMinutes.abs() >= 60;
+  }
+
+  bool _isSameCalendarDay(DateTime? a, DateTime? b) {
+    if (a == null && b == null) return true;
+    if (a == null || b == null) return false;
+    return a.year == b.year && a.month == b.month && a.day == b.day;
   }
 
   String _formatSeconds(int total) {
@@ -258,10 +387,22 @@ class _ChatScreenState extends State<ChatScreen> {
     return '$m:$s';
   }
 
-  Future<void> _sendText() async {
-    final text = _textController.text.trim();
-    if (text.isEmpty) return;
-    _textController.clear();
+  Future<void> _sendLiteralText(String rawText) async {
+    final raw = rawText.trim();
+    if (raw.isEmpty) return;
+
+    final replyPreview = _replyingTo;
+    String cleanQuote = '';
+    if (replyPreview != null) {
+      cleanQuote = replyPreview.type == ChatMessageType.image
+          ? 'Photo'
+          : (replyPreview.type == ChatMessageType.audio
+              ? 'Voice note'
+              : _extractBodyText(replyPreview.text));
+    }
+    final text = cleanQuote.isNotEmpty ? '↩ "$cleanQuote"\n$raw' : raw;
+    setState(() => _replyingTo = null);
+    unawaited(_soundService.playSend());
 
     if (_isLive) {
       _presenceService.sendTyping(false);
@@ -281,10 +422,39 @@ class _ChatScreenState extends State<ChatScreen> {
           type: ChatMessageType.text,
           text: text,
           timestamp: _nowLabel(),
+          createdAt: DateTime.now(),
         ),
       );
     });
     _scrollToBottom();
+  }
+
+  Future<void> _sendText() async {
+    final raw = _textController.text.trim();
+    if (raw.isEmpty) return;
+    _textController.clear();
+    await _sendLiteralText(raw);
+  }
+
+  static String _extractBodyText(String raw) {
+    if (!raw.startsWith('↩ "')) return raw;
+    final newlineIdx = raw.indexOf('"\n');
+    if (newlineIdx == -1) return raw;
+    return raw.substring(newlineIdx + 2);
+  }
+
+  Future<void> _unsendSelected() async {
+    final msg = _selectedMessage;
+    if (msg == null) return;
+    setState(() {
+      _selectedMessage = null;
+      _messages.removeWhere((m) => m.id == msg.id);
+    });
+    if (_isLive && msg.isMe && msg.type != ChatMessageType.callEvent) {
+      try {
+        await _chatRepo.deleteMessage(msg.id);
+      } catch (_) {}
+    }
   }
 
   void _startRecordingTimers() {
@@ -295,16 +465,19 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     });
     _ampTimer?.cancel();
-    _ampTimer = Timer.periodic(const Duration(milliseconds: 120), (_) async {
+    _ampTimer = Timer.periodic(const Duration(milliseconds: 60), (_) async {
       if (!mounted || !_isRecording || _isRecordingPaused) return;
-      double level = 0.25 + _rng.nextDouble() * 0.65;
+      double level = 0.08;
       if (_isLive) {
         try {
           final amp = await _audioRecorder.getAmplitude();
           if (amp.current.isFinite) {
-            level = ((amp.current + 50) / 50).clamp(0.15, 1.0);
+            final norm = ((amp.current + 42) / 38).clamp(0.0, 1.0);
+            level = math.pow(norm, 1.35).toDouble().clamp(0.08, 1.0);
           }
         } catch (_) {}
+      } else {
+        level = 0.2 + _rng.nextDouble() * 0.7;
       }
       if (!mounted) return;
       _recordedPeaks.add(level);
@@ -367,6 +540,7 @@ class _ChatScreenState extends State<ChatScreen> {
               type: ChatMessageType.audio,
               durationLabel: label,
               timestamp: _nowLabel(),
+              createdAt: DateTime.now(),
             ),
           );
         });
@@ -467,6 +641,7 @@ class _ChatScreenState extends State<ChatScreen> {
             type: ChatMessageType.image,
             text: 'Photo shared',
             timestamp: _nowLabel(),
+            createdAt: DateTime.now(),
           ),
         );
       });
@@ -539,133 +714,173 @@ class _ChatScreenState extends State<ChatScreen> {
     await _audioPlayer.seek(target);
   }
 
+  void _jumpToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      _scrollController.jumpTo(0.0);
+    });
+  }
+
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
+          0.0,
           duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
+          curve: Curves.easeOutCubic,
         );
       }
     });
   }
 
-  Future<void> _startCall({required bool isVideo}) async {
-    final duration = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) => CallScreen(
-          partnerId: widget.partnerId,
-          partnerName: widget.partnerName,
-          isVideo: isVideo,
-          isCaller: true,
-        ),
+  void _startCall({required bool isVideo}) {
+    ActiveCallController.instance.startCall(
+      ActiveCallSession(
+        partnerId: widget.partnerId,
+        partnerName: _partnerDisplayName,
+        isVideo: isVideo,
+        isCaller: true,
+        onEnded: (duration) {
+          if (!mounted) return;
+          if (_isLive) {
+            unawaited(_refreshCallHistory());
+            return;
+          }
+          final isMissed = duration == 'Missed';
+          final typeWord = isVideo ? 'video' : 'audio';
+          setState(() {
+            _messages.add(
+              ChatMessage(
+                id: DateTime.now().microsecondsSinceEpoch.toString(),
+                isMe: true,
+                type: ChatMessageType.callEvent,
+                text: isMissed
+                    ? 'Missed $typeWord call'
+                    : 'Outgoing $typeWord call ended · ${_humanizeMmSs(duration)}',
+                durationLabel: isMissed ? 'missed' : 'ended',
+                timestamp: _nowLabel(),
+                createdAt: DateTime.now(),
+              ),
+            );
+          });
+          _scrollToBottom();
+        },
       ),
     );
-    if (!mounted || duration == null) return;
-    final isMissed = duration == 'Missed';
-    setState(() {
-      _messages.add(
-        ChatMessage(
-          id: DateTime.now().microsecondsSinceEpoch.toString(),
-          isMe: true,
-          type: ChatMessageType.callEvent,
-          text: isMissed
-              ? 'Missed ${isVideo ? 'Video' : 'Audio'} Call'
-              : '${isVideo ? 'Video' : 'Audio'} Call · $duration',
-          durationLabel: isMissed ? 'missed' : 'ended',
-          timestamp: _nowLabel(),
-          createdAt: DateTime.now(),
-        ),
-      );
-    });
-    _scrollToBottom();
   }
 
   bool get _isCupertino =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
+  void _openChatInfo() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ChatInfoScreen(
+          partnerName: _partnerDisplayName,
+          isPartnerOnline: widget.isPartnerOnline,
+          messages: _messages,
+          themeColor: _chatThemeColor,
+          quickEmoji: _quickEmoji,
+          isMuted: _isMuted,
+          onThemeChanged: (c) => setState(() => _chatThemeColor = c),
+          onEmojiChanged: (e) => setState(() => _quickEmoji = e),
+          onNicknameChanged: (n) => setState(() => _partnerDisplayName = n),
+          onMuteChanged: (m) => setState(() => _isMuted = m),
+          onStartCall: _startCall,
+        ),
+      ),
+    );
+  }
+
+  bool _canCluster(ChatMessage? a, ChatMessage? b) {
+    if (a == null || b == null) return false;
+    if (a.type == ChatMessageType.callEvent ||
+        b.type == ChatMessageType.callEvent) {
+      return false;
+    }
+    if (a.isMe != b.isMe) return false;
+    if (!_isSameCalendarDay(a.createdAt, b.createdAt)) return false;
+    if (a.createdAt != null && b.createdAt != null) {
+      if (b.createdAt!.difference(a.createdAt!).inMinutes.abs() > 5) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final surface = Theme.of(context).extension<TalkuSurfaceTheme>()!;
+    final scheme = Theme.of(context).colorScheme;
+    final isCustomTheme = _chatThemeColor != TalkuColors.deepEmerald;
 
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 56,
+        leadingWidth: 42,
         titleSpacing: 0,
-        leading: _isCupertino
-            ? IconButton(
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(CupertinoIcons.chevron_back, size: 22),
-              )
-            : null,
-        title: Row(
-          children: [
-            Stack(
+        shape: Border(bottom: BorderSide(color: surface.border, width: 1)),
+        leading: IconButton(
+          onPressed: () => Navigator.of(context).maybePop(),
+          icon: const Icon(CupertinoIcons.chevron_back, size: 21),
+        ),
+        title: InkWell(
+          onTap: _openChatInfo,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+            child: Row(
               children: [
-                CircleAvatar(
-                  radius: 19,
-                  backgroundColor: TalkuColors.signalMint,
-                  child: Text(
-                    widget.partnerName[0].toUpperCase(),
-                    style: const TextStyle(
-                      color: TalkuColors.darkCanvas,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+                TalkuAvatar(
+                  name: _partnerDisplayName,
+                  radius: 18,
+                  isOnline: widget.isPartnerOnline,
+                  showOnlineDot: true,
                 ),
-                if (widget.isPartnerOnline)
-                  Positioned(
-                    right: 0,
-                    bottom: 0,
-                    child: Container(
-                      width: 11,
-                      height: 11,
-                      decoration: BoxDecoration(
-                        color: TalkuColors.signalMint,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: Theme.of(context).colorScheme.surface,
-                          width: 2,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _partnerDisplayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
                         ),
                       ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  widget.partnerName,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  _isPartnerTyping
-                      ? 'typing...'
-                      : (widget.isPartnerOnline ? 'Active now' : 'Offline'),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: (_isPartnerTyping || widget.isPartnerOnline)
-                        ? surface.accentText
-                        : surface.mutedText,
-                    fontWeight: FontWeight.w500,
+                      Text(
+                        _isPartnerTyping
+                            ? 'typing...'
+                            : (widget.isPartnerOnline
+                                ? 'Active now'
+                                : 'Offline'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _isPartnerTyping
+                              ? surface.accentText
+                              : surface.mutedText,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
-          ],
+          ),
         ),
         actions: [
           IconButton(
             tooltip: 'Audio Call',
             onPressed: () => _startCall(isVideo: false),
             icon: Icon(
-              _isCupertino ? CupertinoIcons.phone : Icons.call_outlined,
-              color: surface.accentText,
+              _isCupertino ? CupertinoIcons.phone : Icons.phone_outlined,
+              color: isCustomTheme ? _chatThemeColor : scheme.onSurface,
+              size: 21,
             ),
           ),
           IconButton(
@@ -673,85 +888,202 @@ class _ChatScreenState extends State<ChatScreen> {
             onPressed: () => _startCall(isVideo: true),
             icon: Icon(
               _isCupertino ? CupertinoIcons.videocam : Icons.videocam_outlined,
-              color: surface.accentText,
+              color: isCustomTheme ? _chatThemeColor : scheme.onSurface,
+              size: 23,
             ),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 6),
         ],
       ),
       body: Column(
         children: [
           if (_isUploadingMedia)
-            const LinearProgressIndicator(
+            LinearProgressIndicator(
               minHeight: 2,
-              color: TalkuColors.signalMint,
+              color: _chatThemeColor,
             ),
           Expanded(
             child: _isLoading
-                ? const Center(
+                ? Center(
                     child: CircularProgressIndicator(
-                      color: TalkuColors.signalMint,
+                      color: _chatThemeColor,
                     ),
                   )
-                : ListView.builder(
-                    controller: _scrollController,
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 16,
-                    ),
-                    itemCount: _messages.length + 1,
-                    itemBuilder: (context, index) {
-                      if (index == 0) {
-                        return Center(
-                          child: Container(
-                            margin: const EdgeInsets.only(bottom: 14),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: surface.border.withValues(alpha: 0.6),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              _messages.isEmpty ? 'Say hello!' : 'Today',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: surface.mutedText,
-                              ),
-                            ),
+                : _messages.isEmpty
+                    ? Center(
+                        child: Text(
+                          'No messages yet',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: surface.mutedText,
                           ),
-                        );
-                      }
-                      final msg = _messages[index - 1];
-                      final isPlayingThis = _playingAudioId == msg.id;
-                      final progress = (isPlayingThis &&
-                              _audioDuration.inMilliseconds > 0)
-                          ? (_audioPosition.inMilliseconds /
-                                  _audioDuration.inMilliseconds)
-                              .clamp(0.0, 1.0)
-                          : 0.0;
-                      return _MessageTile(
-                        message: msg,
-                        isPlaying: isPlayingThis,
-                        audioProgress: progress,
-                        onToggleAudio: () => _toggleAudioPlayback(msg),
-                        onSeekAudio: (f) => _seekAudio(msg, f),
-                        onOpenImage: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => MediaViewerScreen(
-                                caption: msg.text,
-                                imageUrl: msg.signedMediaUrl,
+                        ),
+                      )
+                    : GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: _selectedMessage != null
+                            ? () => setState(() => _selectedMessage = null)
+                            : null,
+                        child: ListView.builder(
+                          controller: _scrollController,
+                          reverse: true,
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 16,
+                          ),
+                          itemCount: _messages.length,
+                          itemBuilder: (context, index) {
+                            final msgIndex = _messages.length - 1 - index;
+                            final msg = _messages[msgIndex];
+                            final prev =
+                                msgIndex > 0 ? _messages[msgIndex - 1] : null;
+                            final next = msgIndex < _messages.length - 1
+                                ? _messages[msgIndex + 1]
+                                : null;
+                            final showDateHeader = prev == null ||
+                                !_isSameCalendarDay(
+                                  prev.createdAt,
+                                  msg.createdAt,
+                                ) ||
+                                _hasLongTimeGap(prev.createdAt, msg.createdAt);
+                            final hasSamePrev =
+                                !showDateHeader && _canCluster(prev, msg);
+                            final nextStartsNewDate = next != null &&
+                                (!_isSameCalendarDay(
+                                      msg.createdAt,
+                                      next.createdAt,
+                                    ) ||
+                                    _hasLongTimeGap(
+                                      msg.createdAt,
+                                      next.createdAt,
+                                    ));
+                            final hasSameNext =
+                                !nextStartsNewDate && _canCluster(msg, next);
+                            final isPlayingThis = _playingAudioId == msg.id;
+                            final progress = (isPlayingThis &&
+                                    _audioDuration.inMilliseconds > 0)
+                                ? (_audioPosition.inMilliseconds /
+                                        _audioDuration.inMilliseconds)
+                                    .clamp(0.0, 1.0)
+                                : 0.0;
+
+                            final tile = GestureDetector(
+                              onLongPress: msg.type == ChatMessageType.callEvent
+                                  ? null
+                                  : () {
+                                      HapticFeedback.mediumImpact();
+                                      setState(() {
+                                        _selectedMessage =
+                                            _selectedMessage?.id == msg.id
+                                                ? null
+                                                : msg;
+                                      });
+                                    },
+                              child: Column(
+                                crossAxisAlignment: msg.isMe
+                                    ? CrossAxisAlignment.end
+                                    : CrossAxisAlignment.start,
+                                children: [
+                                  if (_selectedMessage?.id == msg.id)
+                                    Container(
+                                      margin: const EdgeInsets.only(bottom: 8),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.surface,
+                                        borderRadius: BorderRadius.circular(26),
+                                        border: Border.all(
+                                          color: surface.border,
+                                          width: 0.75,
+                                        ),
+                                        boxShadow: surface.cardShadow,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          for (final emoji in _reactionEmojis)
+                                            InkWell(
+                                              onTap: () {
+                                                setState(() {
+                                                  _reactions[msg.id] = emoji;
+                                                  _selectedMessage = null;
+                                                });
+                                              },
+                                              borderRadius:
+                                                  BorderRadius.circular(18),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 2,
+                                                    ),
+                                                child: Text(
+                                                  emoji,
+                                                  style: const TextStyle(
+                                                    fontSize: 22,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  _MessageTile(
+                                    message: msg,
+                                    themeColor: _chatThemeColor,
+                                    hasSamePrev: hasSamePrev,
+                                    hasSameNext: hasSameNext,
+                                    isPlaying: isPlayingThis,
+                                    audioProgress: progress,
+                                    reactionEmoji: _reactions[msg.id],
+                                    onToggleAudio: () =>
+                                        _toggleAudioPlayback(msg),
+                                    onSeekAudio: (f) => _seekAudio(msg, f),
+                                    onOpenImage: () {
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                          builder: (_) => MediaViewerScreen(
+                                            caption: msg.text,
+                                            imageUrl: msg.signedMediaUrl,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
                               ),
-                            ),
-                          );
-                        },
-                      );
-                    },
-                  ),
+                            );
+                            if (!showDateHeader) return tile;
+                            return Column(
+                              children: [
+                                Padding(
+                                  padding: EdgeInsets.only(
+                                    top: msgIndex == 0 ? 2 : 14,
+                                    bottom: 14,
+                                  ),
+                                  child: Center(
+                                    child: Text(
+                                      _dateSeparatorLabel(msg),
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                        color: surface.mutedText,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                tile,
+                              ],
+                            );
+                          },
+                        ),
+                      ),
           ),
           _buildComposer(context, surface),
         ],
@@ -761,100 +1093,284 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _buildComposer(BuildContext context, TalkuSurfaceTheme surface) {
     final scheme = Theme.of(context).colorScheme;
-
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final actionFg = _chatThemeColor.computeLuminance() > 0.36
+        ? TalkuColors.darkCanvas
+        : Colors.white;
+
     return Container(
       padding: EdgeInsets.fromLTRB(
-        10,
+        8,
         8,
         10,
         8 + (bottomInset > 0 ? bottomInset : 4),
       ),
       decoration: BoxDecoration(
         color: scheme.surface,
-        border: Border(top: BorderSide(color: surface.border, width: 0.5)),
+        border: Border(top: BorderSide(color: surface.border, width: 1)),
       ),
-      child: _isRecording
-          ? MessengerRecordingBar(
-              elapsedLabel: _formatSeconds(_recordSeconds),
-              isPaused: _isRecordingPaused,
-              amplitudes: _liveAmplitudes,
-              onCancel: _cancelRecording,
-              onTogglePause: _togglePauseRecording,
-              onSend: _toggleRecording,
-            )
-          : Row(
+      child: _selectedMessage != null
+          ? Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                IconButton(
-                  tooltip: 'Share Photo',
-                  onPressed: _isUploadingMedia ? null : _pickAndSendPhoto,
-                  icon: Icon(Icons.image_outlined, color: surface.mutedText),
+                _BottomActionItem(
+                  icon: Icons.reply_rounded,
+                  label: 'Reply',
+                  onTap: () {
+                    setState(() {
+                      _replyingTo = _selectedMessage;
+                      _selectedMessage = null;
+                    });
+                  },
                 ),
-                Expanded(
-                  child: TextField(
-                    controller: _textController,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _sendText(),
-                    onChanged: (val) {
-                      setState(() {});
-                      if (_isLive) {
-                        _presenceService.sendTyping(val.trim().isNotEmpty);
-                      }
+                if (_selectedMessage!.type == ChatMessageType.text)
+                  _BottomActionItem(
+                    icon: Icons.copy_rounded,
+                    label: 'Copy',
+                    onTap: () {
+                      Clipboard.setData(
+                        ClipboardData(
+                          text: _extractBodyText(_selectedMessage!.text),
+                        ),
+                      );
+                      setState(() => _selectedMessage = null);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Message copied')),
+                      );
                     },
-                    decoration: InputDecoration(
-                      hintText: 'Message ${widget.partnerName}...',
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 10,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide(color: surface.border),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide(color: surface.border),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        borderSide: const BorderSide(
-                          color: TalkuColors.signalMint,
-                          width: 1.5,
+                  ),
+                if (_selectedMessage!.isMe)
+                  _BottomActionItem(
+                    icon: Icons.delete_outline_rounded,
+                    label: 'Unsend',
+                    color: TalkuColors.coralRed,
+                    onTap: _unsendSelected,
+                  ),
+                _BottomActionItem(
+                  icon: Icons.close_rounded,
+                  label: 'Cancel',
+                  onTap: () => setState(() => _selectedMessage = null),
+                ),
+              ],
+            )
+          : _isRecording
+              ? MessengerRecordingBar(
+                  elapsedLabel: _formatSeconds(_recordSeconds),
+                  isPaused: _isRecordingPaused,
+                  amplitudes: _liveAmplitudes,
+                  accentColor: _chatThemeColor,
+                  onCancel: _cancelRecording,
+                  onTogglePause: _togglePauseRecording,
+                  onSend: _toggleRecording,
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_replyingTo != null)
+                      Container(
+                        margin: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: surface.subtleSurface,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.reply_rounded,
+                              size: 16,
+                              color: _chatThemeColor,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _replyingTo!.text.isEmpty
+                                    ? 'Replying to media'
+                                    : 'Replying to "${_extractBodyText(_replyingTo!.text)}"',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: scheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            InkWell(
+                              onTap: () => setState(() => _replyingTo = null),
+                              borderRadius: BorderRadius.circular(12),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
+                                  color: surface.mutedText,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 38,
+                          height: 38,
+                          child: IconButton(
+                            tooltip: 'Attach Photo',
+                            padding: EdgeInsets.zero,
+                            onPressed:
+                                _isUploadingMedia ? null : _pickAndSendPhoto,
+                            icon: SvgPicture.string(
+                              '''<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>''',
+                              width: 21,
+                              height: 21,
+                              colorFilter: ColorFilter.mode(
+                                surface.mutedText,
+                                BlendMode.srcIn,
+                              ),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 38,
+                          height: 38,
+                          child: IconButton(
+                            tooltip: 'Record Voice Note',
+                            padding: EdgeInsets.zero,
+                            onPressed:
+                                _isUploadingMedia ? null : _toggleRecording,
+                            icon: Icon(
+                              Icons.mic_none_rounded,
+                              size: 22,
+                              color: surface.mutedText,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: TextField(
+                            controller: _textController,
+                            textInputAction: TextInputAction.send,
+                            onSubmitted: (_) => _sendText(),
+                            style: const TextStyle(fontSize: 14.5),
+                            onChanged: (val) {
+                              if (val.length > _lastDraftLength) {
+                                unawaited(_soundService.playTyping());
+                              }
+                              _lastDraftLength = val.length;
+                              setState(() {});
+                              if (_isLive) {
+                                _presenceService.sendTyping(
+                                  val.trim().isNotEmpty,
+                                );
+                              }
+                            },
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: 'Message',
+                              hintStyle: TextStyle(
+                                fontSize: 14.5,
+                                color: surface.mutedText,
+                              ),
+                              fillColor: surface.subtleSurface,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 10,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(22),
+                                borderSide: BorderSide.none,
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(22),
+                                borderSide: BorderSide.none,
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(22),
+                                borderSide: BorderSide.none,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        if (_textController.text.trim().isNotEmpty)
+                          SizedBox(
+                            width: 38,
+                            height: 38,
+                            child: FilledButton(
+                              onPressed: _sendText,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: _chatThemeColor,
+                                foregroundColor: actionFg,
+                                padding: EdgeInsets.zero,
+                                shape: const CircleBorder(),
+                              ),
+                              child: const Icon(Icons.send_rounded, size: 18),
+                            ),
+                          )
+                        else
+                          SizedBox(
+                            width: 38,
+                            height: 38,
+                            child: IconButton(
+                              tooltip: 'Send $_quickEmoji',
+                              padding: EdgeInsets.zero,
+                              onPressed: () => _sendLiteralText(_quickEmoji),
+                              icon: Text(
+                                _quickEmoji,
+                                style: const TextStyle(fontSize: 21),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
-                  ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                if (_textController.text.trim().isNotEmpty)
-                  SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: FilledButton(
-                      onPressed: _sendText,
-                      style: FilledButton.styleFrom(
-                        padding: EdgeInsets.zero,
-                        shape: const CircleBorder(),
-                      ),
-                      child: const Icon(Icons.send_rounded, size: 20),
-                    ),
-                  )
-                else
-                  SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: IconButton.filled(
-                      tooltip: 'Record Voice Note',
-                      onPressed: _isUploadingMedia ? null : _toggleRecording,
-                      style: IconButton.styleFrom(
-                        backgroundColor: TalkuColors.signalMint,
-                        foregroundColor: TalkuColors.darkCanvas,
-                      ),
-                      icon: const Icon(Icons.mic_none_rounded, size: 20),
-                    ),
-                  ),
-              ],
+    );
+  }
+}
+
+class _BottomActionItem extends StatelessWidget {
+  const _BottomActionItem({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveColor = color ?? Theme.of(context).colorScheme.onSurface;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 20, color: effectiveColor),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: effectiveColor,
+              ),
             ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -862,71 +1378,66 @@ class _ChatScreenState extends State<ChatScreen> {
 class _MessageTile extends StatelessWidget {
   const _MessageTile({
     required this.message,
+    required this.themeColor,
+    required this.hasSamePrev,
+    required this.hasSameNext,
     required this.isPlaying,
     required this.audioProgress,
     required this.onToggleAudio,
     required this.onSeekAudio,
     required this.onOpenImage,
+    this.reactionEmoji,
   });
 
   final ChatMessage message;
+  final Color themeColor;
+  final bool hasSamePrev;
+  final bool hasSameNext;
   final bool isPlaying;
   final double audioProgress;
   final VoidCallback onToggleAudio;
   final void Function(double fraction) onSeekAudio;
   final VoidCallback onOpenImage;
+  final String? reactionEmoji;
+
+  (String?, String) _splitReply(String raw) {
+    if (!raw.startsWith('↩ "')) return (null, raw);
+    final idx = raw.indexOf('"\n');
+    if (idx == -1) return (null, raw);
+    return (raw.substring(3, idx), raw.substring(idx + 2));
+  }
 
   @override
   Widget build(BuildContext context) {
     final surface = Theme.of(context).extension<TalkuSurfaceTheme>()!;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     if (message.type == ChatMessageType.callEvent) {
       final isMissedOrDeclined = message.durationLabel == 'missed' ||
           message.durationLabel == 'declined';
       final isVideo = message.text.toLowerCase().contains('video');
       final color =
-          isMissedOrDeclined ? TalkuColors.coralRed : surface.accentText;
+          isMissedOrDeclined ? TalkuColors.coralRed : surface.mutedText;
       final icon = isMissedOrDeclined
-          ? Icons.call_missed_rounded
-          : (isVideo
-              ? Icons.videocam_outlined
-              : (message.isMe
-                  ? Icons.call_made_rounded
-                  : Icons.call_received_rounded));
+          ? Icons.phone_missed_outlined
+          : (isVideo ? Icons.videocam_outlined : Icons.phone_outlined);
 
       return Center(
-        child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 8),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surface,
-            border: Border.all(
-              color: isMissedOrDeclined
-                  ? TalkuColors.coralRed.withValues(alpha: 0.4)
-                  : surface.border,
-            ),
-            borderRadius: BorderRadius.circular(18),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 16, color: color),
-              const SizedBox(width: 8),
+              Icon(icon, size: 14, color: color),
+              const SizedBox(width: 6),
               Text(
                 message.text,
                 style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: isMissedOrDeclined ? TalkuColors.coralRed : null,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w400,
+                  color: color,
                 ),
               ),
-              if (message.timestamp.isNotEmpty) ...[
-                const SizedBox(width: 6),
-                Text(
-                  '· ${message.timestamp}',
-                  style: TextStyle(fontSize: 11, color: surface.mutedText),
-                ),
-              ],
             ],
           ),
         ),
@@ -934,11 +1445,46 @@ class _MessageTile extends StatelessWidget {
     }
 
     final isMe = message.isMe;
-    final bubbleBg = isMe ? surface.outgoingBubble : surface.incomingBubble;
-    final bubbleText = isMe ? surface.outgoingText : surface.incomingText;
+    final isCustomTheme = themeColor != TalkuColors.deepEmerald;
+
+    final Color bubbleBg;
+    final Color bubbleText;
+    if (!isMe) {
+      bubbleBg = surface.incomingBubble;
+      bubbleText = surface.incomingText;
+    } else if (!isCustomTheme) {
+      bubbleBg = surface.outgoingBubble;
+      bubbleText = surface.outgoingText;
+    } else {
+      bubbleBg = themeColor;
+      bubbleText = themeColor.computeLuminance() > 0.42
+          ? TalkuColors.pineCharcoal
+          : Colors.white;
+    }
+
     final audioDuration = message.durationLabel.isNotEmpty
         ? message.durationLabel
         : (message.text.isNotEmpty ? message.text : '0:00');
+
+    // Messenger / iMessage adaptive cluster corner radii
+    const full = Radius.circular(20);
+    const tight = Radius.circular(5);
+    final radius = isMe
+        ? BorderRadius.only(
+            topLeft: full,
+            bottomLeft: full,
+            topRight: hasSamePrev ? tight : full,
+            bottomRight: hasSameNext ? tight : full,
+          )
+        : BorderRadius.only(
+            topRight: full,
+            bottomRight: full,
+            topLeft: hasSamePrev ? tight : full,
+            bottomLeft: hasSameNext ? tight : full,
+          );
+
+    final (quotedText, bodyText) = _splitReply(message.text);
+    final showFooter = !hasSameNext;
 
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
@@ -947,146 +1493,212 @@ class _MessageTile extends StatelessWidget {
           maxWidth: MediaQuery.sizeOf(context).width * 0.78,
         ),
         child: Container(
-          margin: const EdgeInsets.only(bottom: 10),
+          margin: EdgeInsets.only(bottom: hasSameNext ? 3 : 12),
           child: Column(
             crossAxisAlignment:
                 isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: message.type == ChatMessageType.image
-                    ? const EdgeInsets.all(4)
-                    : const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: bubbleBg,
-                  border: isMe ? null : Border.all(color: surface.border),
-                  borderRadius: BorderRadius.only(
-                    topLeft: const Radius.circular(18),
-                    topRight: const Radius.circular(18),
-                    bottomLeft: Radius.circular(isMe ? 18 : 4),
-                    bottomRight: Radius.circular(isMe ? 4 : 18),
-                  ),
-                ),
-                child: switch (message.type) {
-                  ChatMessageType.text => Text(
-                      message.text,
-                      style: TextStyle(
-                        fontSize: 14,
-                        height: 1.35,
-                        color: bubbleText,
-                      ),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Container(
+                    padding: message.type == ChatMessageType.image
+                        ? const EdgeInsets.all(4)
+                        : const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                    decoration: BoxDecoration(
+                      color: bubbleBg,
+                      borderRadius: radius,
                     ),
-                  ChatMessageType.audio => MessengerVoiceBubble(
-                      messageId: message.id,
-                      isMe: isMe,
-                      isPlaying: isPlaying,
-                      progress: audioProgress,
-                      rawMeta: audioDuration,
-                      onTogglePlay: onToggleAudio,
-                      onSeek: onSeekAudio,
-                    ),
-                  ChatMessageType.image => GestureDetector(
-                      onTap: onOpenImage,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(14),
-                            child: message.signedMediaUrl != null &&
-                                    message.signedMediaUrl!.isNotEmpty
-                                ? ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 230,
-                                      maxHeight: 260,
-                                      minWidth: 160,
-                                      minHeight: 120,
+                    child: switch (message.type) {
+                      ChatMessageType.text => Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (quotedText != null)
+                              Container(
+                                margin: const EdgeInsets.only(bottom: 6),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: (isDark ? Colors.black : Colors.white)
+                                      .withValues(alpha: isDark ? 0.22 : 0.55),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.reply_rounded,
+                                      size: 13,
+                                      color: bubbleText.withValues(alpha: 0.7),
                                     ),
-                                    child: CachedNetworkImage(
-                                      imageUrl: message.signedMediaUrl!,
-                                      fit: BoxFit.cover,
-                                      placeholder: (_, _) => Container(
-                                        width: 210,
-                                        height: 160,
-                                        color: surface.border,
-                                        child: const Center(
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: TalkuColors.signalMint,
+                                    const SizedBox(width: 5),
+                                    Flexible(
+                                      child: Text(
+                                        quotedText,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: bubbleText.withValues(
+                                            alpha: 0.78,
                                           ),
                                         ),
                                       ),
-                                      errorWidget: (_, _, _) => Container(
-                                        width: 210,
-                                        height: 160,
-                                        color: surface.border,
-                                        child: const Icon(
-                                          Icons.broken_image_outlined,
-                                        ),
-                                      ),
                                     ),
-                                  )
-                                : Container(
-                                    width: 210,
-                                    height: 140,
-                                    decoration: const BoxDecoration(
-                                      gradient: LinearGradient(
-                                        begin: Alignment.topLeft,
-                                        end: Alignment.bottomRight,
-                                        colors: [
-                                          Color(0xFF0E4D37),
-                                          Color(0xFF00C46A),
-                                        ],
-                                      ),
-                                    ),
-                                    child: const Center(
-                                      child: Icon(
-                                        Icons.photo_outlined,
-                                        color: Colors.white,
-                                        size: 40,
-                                      ),
-                                    ),
-                                  ),
-                          ),
-                          if (message.text.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
-                              child: Text(
-                                message.text,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: bubbleText,
+                                  ],
                                 ),
                               ),
+                            Text(
+                              bodyText,
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                height: 1.38,
+                                color: bubbleText,
+                              ),
                             ),
-                        ],
+                          ],
+                        ),
+                      ChatMessageType.audio => MessengerVoiceBubble(
+                          messageId: message.id,
+                          isMe: isMe,
+                          isPlaying: isPlaying,
+                          progress: audioProgress,
+                          rawMeta: audioDuration,
+                          accentColor: themeColor,
+                          foregroundColor: bubbleText,
+                          onTogglePlay: onToggleAudio,
+                          onSeek: onSeekAudio,
+                        ),
+                      ChatMessageType.image => GestureDetector(
+                          onTap: onOpenImage,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(16),
+                                child: message.signedMediaUrl != null &&
+                                        message.signedMediaUrl!.isNotEmpty
+                                    ? ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          maxWidth: 235,
+                                          maxHeight: 265,
+                                          minWidth: 160,
+                                          minHeight: 120,
+                                        ),
+                                        child: CachedNetworkImage(
+                                          imageUrl: message.signedMediaUrl!,
+                                          fit: BoxFit.cover,
+                                          placeholder: (_, _) => Container(
+                                            width: 210,
+                                            height: 160,
+                                            color: surface.subtleSurface,
+                                            child: Center(
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: themeColor,
+                                              ),
+                                            ),
+                                          ),
+                                          errorWidget: (_, _, _) => Container(
+                                            width: 210,
+                                            height: 160,
+                                            color: surface.subtleSurface,
+                                            child: const Icon(
+                                              Icons.broken_image_outlined,
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : Container(
+                                        width: 210,
+                                        height: 140,
+                                        decoration: const BoxDecoration(
+                                          gradient: LinearGradient(
+                                            begin: Alignment.topLeft,
+                                            end: Alignment.bottomRight,
+                                            colors: [
+                                              Color(0xFF0E4D37),
+                                              Color(0xFF00C46A),
+                                            ],
+                                          ),
+                                        ),
+                                        child: const Center(
+                                          child: Icon(
+                                            Icons.photo_outlined,
+                                            color: Colors.white,
+                                            size: 40,
+                                          ),
+                                        ),
+                                      ),
+                              ),
+                              if (message.text.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    8,
+                                    6,
+                                    8,
+                                    4,
+                                  ),
+                                  child: Text(
+                                    message.text,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: bubbleText,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ChatMessageType.callEvent => const SizedBox.shrink(),
+                    },
+                  ),
+                  if (reactionEmoji != null)
+                    Positioned(
+                      bottom: -11,
+                      right: 10,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: surface.border,
+                            width: 1,
+                          ),
+                        ),
+                        child: Text(
+                          reactionEmoji!,
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
                       ),
                     ),
-                  ChatMessageType.callEvent => const SizedBox.shrink(),
-                },
+                ],
               ),
-              Padding(
-                padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      message.timestamp,
-                      style: TextStyle(fontSize: 11, color: surface.mutedText),
+              if (reactionEmoji != null) const SizedBox(height: 11),
+              if (showFooter && message.timestamp.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
+                  child: Text(
+                    isMe
+                        ? '${message.timestamp} · ${message.isRead ? 'Read' : 'Sent'}'
+                        : message.timestamp,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: surface.mutedText,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
-                    if (isMe) ...[
-                      const SizedBox(width: 4),
-                      Icon(
-                        message.isRead
-                            ? Icons.done_all_rounded
-                            : Icons.done_rounded,
-                        size: 14,
-                        color: message.isRead
-                            ? TalkuColors.signalMint
-                            : surface.mutedText,
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
-              ),
             ],
           ),
         ),

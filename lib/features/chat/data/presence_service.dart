@@ -9,16 +9,25 @@ class PresenceService {
   RealtimeChannel? _presenceChannel;
   RealtimeChannel? _typingChannel;
   Timer? _typingClearTimer;
+  bool _isActiveStatusEnabled = true;
+  bool _isSubscribed = false;
+
+  bool get isActiveStatusEnabled => _isActiveStatusEnabled;
 
   String? get _myId =>
       SupabaseService.isReady ? SupabaseService.client.auth.currentUser?.id : null;
 
   /// Joins `room:presence` and calls [onOnlineUsersChanged] with active user IDs.
-  void joinPresence(void Function(Set<String> onlineUserIds) onOnlineUsersChanged) {
+  void joinPresence(
+    void Function(Set<String> onlineUserIds) onOnlineUsersChanged, {
+    bool showActive = true,
+  }) {
     final myId = _myId;
+    _isActiveStatusEnabled = showActive;
     if (!SupabaseService.isReady || myId == null) return;
 
     _presenceChannel?.unsubscribe();
+    _isSubscribed = false;
     final channel = SupabaseService.client.channel(
       'room:presence',
       opts: const RealtimeChannelConfig(key: ''),
@@ -42,11 +51,28 @@ class PresenceService {
         .onPresenceLeave((_) => emitOnline())
         .subscribe((status, _) async {
           if (status == RealtimeSubscribeStatus.subscribed) {
-            await channel.track({'user_id': myId});
+            _isSubscribed = true;
+            if (_isActiveStatusEnabled) {
+              await channel.track({'user_id': myId});
+            }
           }
         });
 
     _presenceChannel = channel;
+  }
+
+  /// Toggles whether other users see the local user's green active dot.
+  Future<void> setActiveStatus(bool enabled) async {
+    _isActiveStatusEnabled = enabled;
+    final myId = _myId;
+    final channel = _presenceChannel;
+    if (myId == null || channel == null || !_isSubscribed) return;
+
+    if (enabled) {
+      await channel.track({'user_id': myId});
+    } else {
+      await channel.untrack();
+    }
   }
 
   /// Joins a typing Broadcast channel for a 1-on-1 conversation.
@@ -107,5 +133,6 @@ class PresenceService {
     await _presenceChannel?.unsubscribe();
     _typingChannel = null;
     _presenceChannel = null;
+    _isSubscribed = false;
   }
 }

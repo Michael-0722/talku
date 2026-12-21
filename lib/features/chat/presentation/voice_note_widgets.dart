@@ -16,7 +16,8 @@ class VoiceNoteMeta {
   final List<double>? peaks;
 
   static String encode(String durationLabel, List<double> peaks) {
-    final compact = peaks.map((p) => p.clamp(0.1, 1.0).toStringAsFixed(2)).join(',');
+    final compact =
+        peaks.map((p) => p.clamp(0.1, 1.0).toStringAsFixed(2)).join(',');
     return '$durationLabel|$compact';
   }
 
@@ -52,8 +53,8 @@ class VoiceNoteMeta {
   }
 }
 
-/// Messenger-style inline recording pill:
-/// Trash (discard) | [ Pause/Resume | Live Waveform | Timer ] | Send
+/// Inline recording bar:
+/// Trash (discard) | [ Pause/Resume | Live Pill Waveform | Timer ] | Send
 class MessengerRecordingBar extends StatelessWidget {
   const MessengerRecordingBar({
     super.key,
@@ -63,6 +64,7 @@ class MessengerRecordingBar extends StatelessWidget {
     required this.onCancel,
     required this.onTogglePause,
     required this.onSend,
+    this.accentColor = TalkuColors.deepEmerald,
   });
 
   final String elapsedLabel;
@@ -71,97 +73,87 @@ class MessengerRecordingBar extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onTogglePause;
   final VoidCallback onSend;
+  final Color accentColor;
 
   @override
   Widget build(BuildContext context) {
+    final surface = Theme.of(context).extension<TalkuSurfaceTheme>()!;
+
     return Row(
       children: [
         SizedBox(
-          width: 40,
-          height: 40,
+          width: 38,
+          height: 38,
           child: IconButton(
             tooltip: 'Delete Recording',
+            padding: EdgeInsets.zero,
             onPressed: onCancel,
             icon: const Icon(
               Icons.delete_outline_rounded,
               color: TalkuColors.coralRed,
-              size: 22,
+              size: 21,
             ),
           ),
         ),
         const SizedBox(width: 4),
         Expanded(
           child: Container(
-            height: 42,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            height: 40,
+            padding: const EdgeInsets.only(left: 6, right: 12),
             decoration: BoxDecoration(
-              color: isPaused
-                  ? TalkuColors.darkIncomingBubble
-                  : TalkuColors.signalMint,
-              borderRadius: BorderRadius.circular(24),
+              color: isPaused ? surface.subtleSurface : accentColor,
+              borderRadius: BorderRadius.circular(22),
             ),
             child: Row(
               children: [
                 InkWell(
                   onTap: onTogglePause,
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(16),
                   child: Container(
-                    width: 30,
-                    height: 30,
+                    width: 28,
+                    height: 28,
                     decoration: BoxDecoration(
-                      color: isPaused
-                          ? TalkuColors.signalMint
-                          : Colors.white.withValues(alpha: 0.92),
+                      color: isPaused ? accentColor : Colors.white,
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
                       isPaused ? Icons.mic_rounded : Icons.pause_rounded,
-                      size: 18,
-                      color: TalkuColors.darkCanvas,
+                      size: 16,
+                      color: isPaused ? Colors.white : accentColor,
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       for (final amp in amplitudes)
                         AnimatedContainer(
-                          duration: const Duration(milliseconds: 120),
-                          width: 2.6,
-                          height: (4 + amp * 18).clamp(4.0, 22.0),
+                          duration: const Duration(milliseconds: 100),
+                          width: 3.2,
+                          height: (5 + amp * 17).clamp(5.0, 22.0),
                           decoration: BoxDecoration(
                             color: isPaused
-                                ? TalkuColors.darkMutedInk
-                                : TalkuColors.darkCanvas.withValues(alpha: 0.85),
-                            borderRadius: BorderRadius.circular(2),
+                                ? surface.mutedText
+                                : Colors.white.withValues(alpha: 0.92),
+                            borderRadius: BorderRadius.circular(2.5),
                           ),
                         ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: isPaused ? 0.12 : 0.92),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Text(
-                    elapsedLabel,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: isPaused
-                          ? TalkuColors.darkPrimaryInk
-                          : TalkuColors.darkCanvas,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+                const SizedBox(width: 10),
+                Text(
+                  elapsedLabel,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: isPaused
+                        ? Theme.of(context).colorScheme.onSurface
+                        : Colors.white,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
               ],
@@ -170,16 +162,17 @@ class MessengerRecordingBar extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         SizedBox(
-          width: 42,
-          height: 42,
+          width: 38,
+          height: 38,
           child: IconButton.filled(
             tooltip: 'Send Voice Note',
             onPressed: onSend,
             style: IconButton.styleFrom(
-              backgroundColor: TalkuColors.signalMint,
-              foregroundColor: TalkuColors.darkCanvas,
+              backgroundColor: accentColor,
+              foregroundColor: Colors.white,
+              padding: EdgeInsets.zero,
             ),
-            icon: const Icon(Icons.send_rounded, size: 19),
+            icon: const Icon(Icons.send_rounded, size: 18),
           ),
         ),
       ],
@@ -187,9 +180,8 @@ class MessengerRecordingBar extends StatelessWidget {
   }
 }
 
-/// Messenger-style voice message bubble with Play/Pause button,
-/// real recorded waveform bars (dynamic width scaled by duration),
-/// scrubbing, and real duration label.
+/// Voice message bubble with circular Play/Pause button,
+/// pill-rounded recorded waveform bars, scrubbing, and duration label.
 class MessengerVoiceBubble extends StatelessWidget {
   const MessengerVoiceBubble({
     super.key,
@@ -200,6 +192,8 @@ class MessengerVoiceBubble extends StatelessWidget {
     required this.rawMeta,
     required this.onTogglePlay,
     required this.onSeek,
+    this.accentColor = TalkuColors.deepEmerald,
+    this.foregroundColor,
   });
 
   final String messageId;
@@ -209,13 +203,22 @@ class MessengerVoiceBubble extends StatelessWidget {
   final String rawMeta;
   final VoidCallback onTogglePlay;
   final void Function(double fraction) onSeek;
+  final Color accentColor;
+  final Color? foregroundColor;
 
   List<double> _resampleBars(List<double> source, int targetCount) {
+    if (source.isEmpty) return List<double>.filled(targetCount, 0.2);
     if (source.length == targetCount) return source;
     final out = <double>[];
+    final bucketSize = source.length / targetCount;
     for (var i = 0; i < targetCount; i++) {
-      final idx = ((i / (targetCount - 1)) * (source.length - 1)).round();
-      out.add(source[idx]);
+      final start = (i * bucketSize).floor();
+      final end = ((i + 1) * bucketSize).ceil().clamp(start + 1, source.length);
+      double maxPeak = 0.14;
+      for (var j = start; j < end; j++) {
+        if (source[j] > maxPeak) maxPeak = source[j];
+      }
+      out.add(maxPeak);
     }
     return out;
   }
@@ -223,8 +226,8 @@ class MessengerVoiceBubble extends StatelessWidget {
   List<double> _fallbackBars(int count) {
     final rng = math.Random(messageId.hashCode);
     return List<double>.generate(count, (i) {
-      final env = math.sin((i / (count - 1)) * math.pi) * 0.5 + 0.5;
-      return (0.18 + rng.nextDouble() * 0.82) * env;
+      final env = math.sin((i / (count - 1)) * math.pi) * 0.45 + 0.55;
+      return (0.24 + rng.nextDouble() * 0.76) * env;
     });
   }
 
@@ -233,17 +236,30 @@ class MessengerVoiceBubble extends StatelessWidget {
     final surface = Theme.of(context).extension<TalkuSurfaceTheme>()!;
     final meta = VoiceNoteMeta.parse(rawMeta);
 
-    // Dynamic width & bar count scaled by actual recording duration.
+    // Dynamic width & pill bar count scaled by actual recording duration.
     final clampedSecs = meta.durationSeconds.clamp(1, 30);
-    final bubbleWidth = (160.0 + (clampedSecs / 30.0) * 104.0).clamp(164.0, 264.0);
-    final barCount = (14 + (clampedSecs / 30.0) * 16).round().clamp(14, 30);
+    final bubbleWidth =
+        (178.0 + (clampedSecs / 30.0) * 82.0).clamp(182.0, 260.0);
+    final barCount = (13 + (clampedSecs / 30.0) * 10).round().clamp(13, 23);
     final bars = meta.peaks != null
         ? _resampleBars(meta.peaks!, barCount)
         : _fallbackBars(barCount);
 
-    final activeBarColor = TalkuColors.signalMint;
-    final inactiveBarColor = (isMe ? surface.outgoingText : surface.mutedText)
-        .withValues(alpha: 0.30);
+    final baseInk =
+        foregroundColor ?? (isMe ? surface.outgoingText : surface.incomingText);
+    final hasScrubProgress = isPlaying || progress > 0.001;
+    final activeBarColor = isMe ? Colors.white : accentColor;
+    final idleBarColor = isMe
+        ? Colors.white.withValues(alpha: 0.90)
+        : baseInk.withValues(alpha: 0.74);
+    final dimBarColor = baseInk.withValues(alpha: isMe ? 0.38 : 0.28);
+
+    final playBg = isMe ? Colors.white : accentColor;
+    final playFg = isMe
+        ? accentColor
+        : (accentColor.computeLuminance() > 0.42
+            ? TalkuColors.pineCharcoal
+            : Colors.white);
 
     return SizedBox(
       width: bubbleWidth,
@@ -253,20 +269,20 @@ class MessengerVoiceBubble extends StatelessWidget {
             onTap: onTogglePlay,
             borderRadius: BorderRadius.circular(20),
             child: Container(
-              width: 34,
-              height: 34,
-              decoration: const BoxDecoration(
-                color: TalkuColors.signalMint,
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: playBg,
                 shape: BoxShape.circle,
               ),
               child: Icon(
                 isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                color: TalkuColors.darkCanvas,
-                size: 20,
+                color: playFg,
+                size: 19,
               ),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 11),
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
@@ -281,20 +297,22 @@ class MessengerVoiceBubble extends StatelessWidget {
                   onTapDown: (d) => seekAt(d.localPosition),
                   onHorizontalDragUpdate: (d) => seekAt(d.localPosition),
                   child: SizedBox(
-                    height: 28,
+                    height: 24,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         for (var i = 0; i < bars.length; i++)
                           Container(
-                            width: 2.5,
-                            height: 4 + bars[i] * 20,
+                            width: 3.6,
+                            height: (6 + bars[i] * 17).clamp(6.0, 23.0),
                             decoration: BoxDecoration(
-                              color: (i / bars.length) <= progress
-                                  ? activeBarColor
-                                  : inactiveBarColor,
-                              borderRadius: BorderRadius.circular(2),
+                              color: !hasScrubProgress
+                                  ? idleBarColor
+                                  : ((i / bars.length) <= progress
+                                      ? activeBarColor
+                                      : dimBarColor),
+                              borderRadius: BorderRadius.circular(2.5),
                             ),
                           ),
                       ],
@@ -304,15 +322,13 @@ class MessengerVoiceBubble extends StatelessWidget {
               },
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 11),
           Text(
             meta.durationLabel,
             style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: isMe
-                  ? surface.outgoingText.withValues(alpha: 0.85)
-                  : surface.mutedText,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: baseInk.withValues(alpha: 0.94),
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),

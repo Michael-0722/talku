@@ -31,12 +31,12 @@ void main() {
     await tester.tap(find.text('Sign In').last);
     await tester.pumpAndSettle();
 
-    expect(find.text('Messages'), findsOneWidget);
+    expect(find.text('Talku'), findsOneWidget);
     expect(find.text('All'), findsOneWidget);
     expect(find.text('Unread'), findsOneWidget);
 
-    // 3. Open Alex chat from threads list
-    await tester.tap(find.text('2 new messages'));
+    // 3. Open first chat from threads list
+    await tester.tap(find.text('Free for a quick call tonight?'));
     await tester.pumpAndSettle();
     expect(find.text('Active now'), findsOneWidget);
 
@@ -50,7 +50,7 @@ void main() {
     // 5. Open Audio Call -> End Call
     await tester.tap(find.byTooltip('Audio Call'));
     await tester.pumpAndSettle();
-    expect(find.text('Connected · HD Audio'), findsOneWidget);
+    expect(find.textContaining('Connected · HD Audio'), findsOneWidget);
 
     await tester.tap(find.byIcon(Icons.call_end_rounded));
     await tester.pumpAndSettle();

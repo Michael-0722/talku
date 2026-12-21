@@ -48,6 +48,7 @@ dependencies:
   flutter_svg: ^2.6.0
   uuid: ^4.7.0
   intl: ^0.20.3
+  mobile_scanner: ^7.5.1
 
 dev_dependencies:
   flutter_test:
@@ -73,6 +74,12 @@ flutter:
 
   assets:
     - assets/icons/talku_icon.svg
+    - assets/audio/ringback.wav
+    - assets/audio/ringtone.wav
+    - assets/audio/typing.wav
+    - assets/audio/send.wav
+    - assets/audio/receive.wav
+    - assets/audio/seen.wav
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

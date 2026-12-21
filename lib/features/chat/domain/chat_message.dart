@@ -54,7 +54,7 @@ class ChatMessage {
     final mediaType = (json['media_type'] as String?) ?? 'text';
     final createdRaw = json['created_at'] as String?;
     final created = createdRaw != null ? DateTime.tryParse(createdRaw)?.toLocal() : null;
-    final timeStr = created != null ? DateFormat.Hm().format(created) : '';
+    final timeStr = created != null ? DateFormat('h:mm a').format(created) : '';
 
     return ChatMessage(
       id: json['id'] as String,

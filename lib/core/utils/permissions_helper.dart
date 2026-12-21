@@ -21,10 +21,28 @@ class PermissionsSnapshot {
 }
 
 abstract final class PermissionsHelper {
+  static bool _requestedOnOpen = false;
+
   static bool get _isMobile =>
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
+
+  /// Requests core call/chat permissions once when the app is first opened.
+  static Future<void> requestInitialPermissions() async {
+    if (!_isMobile || _requestedOnOpen) return;
+    _requestedOnOpen = true;
+    try {
+      final statuses = await [
+        Permission.microphone,
+        Permission.camera,
+        Permission.notification,
+      ].request();
+      debugPrint('Talku initial permissions: $statuses');
+    } catch (e) {
+      debugPrint('Talku permission request error: $e');
+    }
+  }
 
   static Future<PermissionsSnapshot> checkAll() async {
     if (!_isMobile) {

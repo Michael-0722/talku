@@ -1,21 +1,25 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:talku/core/theme/talku_colors.dart';
+import 'package:talku/core/widgets/talku_avatar.dart';
 import 'package:talku/features/chat/domain/chat_friend.dart';
 import 'package:talku/features/connect/data/friendship_repository.dart';
 import 'package:talku/features/profile/data/profile_repository.dart';
 import 'package:talku/features/profile/domain/user_profile.dart';
 import 'package:talku/services/supabase_service.dart';
 
-/// Screen to search by Name, Email, or Invite Code, share your own code,
-/// and accept/decline incoming friend requests.
+/// Native, unboxed screen to add friends by name, email, or invite code.
 class ConnectScreen extends StatefulWidget {
   const ConnectScreen({
     super.key,
     required this.onFriendAdded,
+    this.initialQuery,
   });
 
   final void Function(ChatFriend friend) onFriendAdded;
+  final String? initialQuery;
 
   @override
   State<ConnectScreen> createState() => _ConnectScreenState();
@@ -33,13 +37,23 @@ class _ConnectScreenState extends State<ConnectScreen> {
   bool _isSearching = false;
   bool _loadingRequests = false;
 
+  bool get _isCupertino =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
   @override
   void initState() {
     super.initState();
     if (SupabaseService.isReady) {
       _loadInitial();
+      final preset = widget.initialQuery?.trim();
+      if (preset != null && preset.isNotEmpty) {
+        _searchController.text = preset;
+        WidgetsBinding.instance.addPostFrameCallback((_) => _runSearch(preset));
+      }
     } else {
-      _searchController.text = 'Maya';
+      _searchController.text = widget.initialQuery?.trim().isNotEmpty == true
+          ? widget.initialQuery!.trim()
+          : 'Maya';
     }
   }
 
@@ -90,7 +104,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
       await _friendshipRepo.sendRequest(target.id);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Connection request sent to ${target.displayName}!')),
+        SnackBar(
+          content: Text('Request sent to ${target.displayName}'),
+        ),
       );
     } catch (_) {
       if (!mounted) return;
@@ -107,16 +123,20 @@ class _ConnectScreenState extends State<ConnectScreen> {
       accept: accept,
     );
     if (!mounted) return;
-    setState(() => _incomingRequests.removeWhere((r) => r.friendshipId == item.friendshipId));
+    setState(
+      () => _incomingRequests.removeWhere(
+        (r) => r.friendshipId == item.friendshipId,
+      ),
+    );
     if (accept) {
       widget.onFriendAdded(
         ChatFriend(
           id: item.requester.id,
           name: item.requester.displayName,
           handle: '',
-          avatarColor: const Color(0xFF1E5B4C),
+          avatarColor: TalkuColors.deepEmerald,
           isOnline: true,
-          lastMessage: 'You are now connected!',
+          lastMessage: 'You are now connected',
           lastTime: 'Now',
           unreadCount: 1,
         ),
@@ -128,65 +148,105 @@ class _ConnectScreenState extends State<ConnectScreen> {
   @override
   Widget build(BuildContext context) {
     final surface = Theme.of(context).extension<TalkuSurfaceTheme>()!;
-    final scheme = Theme.of(context).colorScheme;
+    final hasQuery = _searchController.text.trim().isNotEmpty;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Add Friend')),
+      appBar: AppBar(
+        leading: _isCupertino
+            ? IconButton(
+                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(CupertinoIcons.chevron_back, size: 22),
+              )
+            : null,
+        title: const Text('New connection'),
+      ),
       body: ListView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
-          Text(
-            'SEARCH BY NAME, EMAIL, OR CODE',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.6,
-              color: surface.mutedText,
-            ),
-          ),
-          const SizedBox(height: 8),
           TextField(
             controller: _searchController,
+            autofocus: false,
             onChanged: _runSearch,
             decoration: InputDecoration(
-              hintText: 'Name, email, or TALKU-4821',
-              prefixIcon: Icon(Icons.search_rounded, color: surface.mutedText),
+              hintText: 'Name, email, or invite code',
+              prefixIcon: Icon(
+                Icons.search_rounded,
+                size: 20,
+                color: surface.mutedText,
+              ),
               suffixIcon: _isSearching
                   ? const Padding(
-                      padding: EdgeInsets.all(12),
+                      padding: EdgeInsets.all(13),
                       child: SizedBox(
                         width: 16,
                         height: 16,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                     )
-                  : null,
+                  : (hasQuery
+                      ? IconButton(
+                          onPressed: () {
+                            _searchController.clear();
+                            _runSearch('');
+                          },
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                        )
+                      : null),
             ),
           ),
-          const SizedBox(height: 12),
-          if (SupabaseService.isReady) ...[
-            for (final user in _searchResults)
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: scheme.surface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: surface.border),
+          const SizedBox(height: 14),
+          // Quiet inline invite-code row (no heavy boxed card)
+          Row(
+            children: [
+              Text(
+                'Your code: ',
+                style: TextStyle(fontSize: 13, color: surface.mutedText),
+              ),
+              SelectableText(
+                _myInviteCode,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: [FontFeature.tabularFigures()],
                 ),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: _myInviteCode));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Code copied')),
+                  );
+                },
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: surface.accentText,
+                ),
+                child: const Text(
+                  'Copy',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 20),
+
+          if (SupabaseService.isReady) ...[
+            if (!_isSearching && hasQuery && _searchResults.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
+                child: Text(
+                  'No results for "${_searchController.text.trim()}"',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13.5, color: surface.mutedText),
+                ),
+              ),
+            for (final user in _searchResults)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Row(
                   children: [
-                    CircleAvatar(
-                      radius: 22,
-                      backgroundColor: const Color(0xFF0E4D37),
-                      child: Text(
-                        user.displayName[0].toUpperCase(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
+                    TalkuAvatar(name: user.displayName, radius: 21),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -200,160 +260,104 @@ class _ConnectScreenState extends State<ConnectScreen> {
                             ),
                           ),
                           Text(
-                            'Code: ${user.inviteCode}',
+                            user.inviteCode,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 12.5,
                               color: surface.mutedText,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    FilledButton(
-                      onPressed: _sentIds.contains(user.id)
-                          ? null
-                          : () => _sendRequestToProfile(user),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(88, 40),
-                      ),
-                      child: Text(
-                        _sentIds.contains(user.id) ? 'Sent' : 'Connect',
+                    SizedBox(
+                      height: 34,
+                      child: FilledButton(
+                        onPressed: _sentIds.contains(user.id)
+                            ? null
+                            : () => _sendRequestToProfile(user),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(76, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                          textStyle: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        child: Text(
+                          _sentIds.contains(user.id) ? 'Sent' : 'Add',
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
           ],
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: scheme.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: surface.border),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Your Invite Code',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      _myInviteCode,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2,
-                        color: TalkuColors.signalMint,
-                      ),
-                    ),
-                    OutlinedButton(
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: _myInviteCode));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Invite code copied!')),
-                        );
-                      },
-                      child: const Text('Copy'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
+
           if (_loadingRequests)
             const Padding(
-              padding: EdgeInsets.symmetric(vertical: 24),
-              child: Center(child: CircularProgressIndicator()),
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: Center(
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
             )
           else if (_incomingRequests.isNotEmpty) ...[
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
             Text(
-              'INCOMING REQUESTS',
+              'Requests',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 13,
                 fontWeight: FontWeight.w600,
-                letterSpacing: 0.6,
                 color: surface.mutedText,
               ),
             ),
             const SizedBox(height: 8),
             for (final req in _incomingRequests)
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: scheme.surface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: surface.border),
-                ),
-                child: Column(
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
                   children: [
-                    Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 22,
-                          backgroundColor: const Color(0xFF1E5B4C),
-                          child: Text(
-                            req.requester.displayName[0].toUpperCase(),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                req.requester.displayName,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              Text(
-                                'Wants to connect with you',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: surface.mutedText,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+                    TalkuAvatar(
+                      name: req.requester.displayName,
+                      radius: 21,
                     ),
-                    const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: () => _respond(req, true),
-                            child: const Text('Accept'),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        req.requester.displayName,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => _respond(req, false),
+                      style: TextButton.styleFrom(
+                        foregroundColor: surface.mutedText,
+                      ),
+                      child: const Text('Ignore'),
+                    ),
+                    const SizedBox(width: 4),
+                    SizedBox(
+                      height: 34,
+                      child: FilledButton(
+                        onPressed: () => _respond(req, true),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(76, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                          textStyle: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: () => _respond(req, false),
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size.fromHeight(50),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                            ),
-                            child: const Text('Decline'),
-                          ),
-                        ),
-                      ],
+                        child: const Text('Accept'),
+                      ),
                     ),
                   ],
                 ),

@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:talku/core/theme/talku_colors.dart';
-import 'package:talku/core/widgets/talku_logo.dart';
 import 'package:talku/features/auth/data/auth_repository.dart';
 import 'package:talku/services/supabase_service.dart';
 
-/// Auth screen supporting both Sign In and Create Account via Supabase Auth.
+/// Clean, unboxed native mobile sign-in / sign-up screen.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, this.onSignedIn});
 
@@ -37,6 +37,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _toggleMode(bool createAccount) {
+    if (_isCreateAccount == createAccount) return;
     setState(() {
       _isCreateAccount = createAccount;
       _errorMessage = null;
@@ -73,7 +74,7 @@ class _LoginScreenState extends State<LoginScreen> {
         if (mounted && res.session == null) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Account created! Check your email to confirm.'),
+              content: Text('Account created. Check your email to confirm.'),
             ),
           );
           _toggleMode(false);
@@ -101,64 +102,50 @@ class _LoginScreenState extends State<LoginScreen> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 400),
+              constraints: const BoxConstraints(maxWidth: 380),
               child: Form(
                 key: _formKey,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const TalkuLogo(iconSize: 72),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Private chat & unlimited calls',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: surface.mutedText,
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.surface,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: surface.border),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: _ModeTab(
-                              label: 'Sign In',
-                              selected: !_isCreateAccount,
-                              onTap: () => _toggleMode(false),
-                            ),
-                          ),
-                          Expanded(
-                            child: _ModeTab(
-                              label: 'Create Account',
-                              selected: _isCreateAccount,
-                              onTap: () => _toggleMode(true),
-                            ),
-                          ),
-                        ],
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: SvgPicture.asset(
+                        'assets/icons/talku_icon.svg',
+                        width: 46,
+                        height: 46,
+                        semanticsLabel: 'Talku',
                       ),
                     ),
                     const SizedBox(height: 20),
+                    Text(
+                      _isCreateAccount ? 'Create account' : 'Sign in to Talku',
+                      style: const TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.5,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _isCreateAccount
+                          ? 'Set up your profile to message and call friends.'
+                          : 'Enter your email and password to continue.',
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: surface.mutedText,
+                      ),
+                    ),
+                    const SizedBox(height: 28),
                     if (_errorMessage != null) ...[
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: TalkuColors.coralRed.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          _errorMessage!,
-                          style: const TextStyle(
-                            color: TalkuColors.coralRed,
-                            fontSize: 13,
-                          ),
+                      Text(
+                        _errorMessage!,
+                        style: const TextStyle(
+                          color: TalkuColors.coralRed,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                       const SizedBox(height: 14),
@@ -170,7 +157,6 @@ class _LoginScreenState extends State<LoginScreen> {
                         textCapitalization: TextCapitalization.words,
                         decoration: const InputDecoration(
                           labelText: 'Display Name',
-                          hintText: 'How friends see you',
                         ),
                         validator: (value) {
                           if (_isCreateAccount &&
@@ -180,7 +166,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           return null;
                         },
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 12),
                     ],
                     TextFormField(
                       controller: _emailController,
@@ -189,7 +175,6 @@ class _LoginScreenState extends State<LoginScreen> {
                       autofillHints: const [AutofillHints.email],
                       decoration: const InputDecoration(
                         labelText: 'Email',
-                        hintText: 'you@example.com',
                       ),
                       validator: (value) {
                         final trimmed = value?.trim() ?? '';
@@ -199,7 +184,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         return null;
                       },
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
                     TextFormField(
                       controller: _passwordController,
                       obscureText: _obscurePassword,
@@ -222,6 +207,8 @@ class _LoginScreenState extends State<LoginScreen> {
                             _obscurePassword
                                 ? Icons.visibility_outlined
                                 : Icons.visibility_off_outlined,
+                            size: 19,
+                            color: surface.mutedText,
                           ),
                         ),
                       ),
@@ -233,7 +220,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       },
                     ),
                     if (_isCreateAccount) ...[
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 12),
                       TextFormField(
                         controller: _confirmController,
                         obscureText: _obscurePassword,
@@ -258,57 +245,47 @@ class _LoginScreenState extends State<LoginScreen> {
                       onPressed: _isLoading ? null : _submit,
                       child: _isLoading
                           ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
                             )
                           : Text(
                               _isCreateAccount ? 'Create Account' : 'Sign In',
                             ),
                     ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          _isCreateAccount
+                              ? 'Already have an account?'
+                              : 'Don\'t have an account?',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: surface.mutedText,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => _toggleMode(!_isCreateAccount),
+                          child: Text(
+                            _isCreateAccount ? 'Sign In' : 'Create Account',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: surface.accentText,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               ),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ModeTab extends StatelessWidget {
-  const _ModeTab({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final surface = Theme.of(context).extension<TalkuSurfaceTheme>()!;
-
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        decoration: BoxDecoration(
-          color: selected ? TalkuColors.signalMint : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Text(
-          label,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: selected ? TalkuColors.darkCanvas : surface.mutedText,
           ),
         ),
       ),

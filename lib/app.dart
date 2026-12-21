@@ -2,11 +2,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:talku/core/theme/talku_theme.dart';
+import 'package:talku/core/theme/theme_controller.dart';
 import 'package:talku/features/auth/data/auth_repository.dart';
 import 'package:talku/features/auth/presentation/login_screen.dart';
 import 'package:talku/features/calls/data/call_repository.dart';
-import 'package:talku/features/calls/presentation/call_screen.dart';
+import 'package:talku/features/calls/presentation/active_call_overlay.dart';
 import 'package:talku/features/calls/presentation/incoming_call_dialog.dart';
+import 'package:talku/features/chat/data/chat_repository.dart';
 import 'package:talku/features/chat/presentation/messages_home_screen.dart';
 import 'package:talku/services/push_callkit_service.dart';
 import 'package:talku/services/supabase_service.dart';
@@ -68,15 +70,13 @@ class _TalkuAppState extends State<TalkuApp> {
   }
 
   void _openIncomingCallScreen(IncomingCallData call) {
-    _navigatorKey.currentState?.push(
-      MaterialPageRoute(
-        builder: (_) => CallScreen(
-          callId: call.callId,
-          partnerId: call.callerId,
-          partnerName: call.callerName,
-          isVideo: call.isVideo,
-          isCaller: false,
-        ),
+    ActiveCallController.instance.startCall(
+      ActiveCallSession(
+        callId: call.callId,
+        partnerId: call.callerId,
+        partnerName: call.callerName,
+        isVideo: call.isVideo,
+        isCaller: false,
       ),
     );
   }
@@ -128,31 +128,38 @@ class _TalkuAppState extends State<TalkuApp> {
     await _incomingCallsChannel?.unsubscribe();
     _incomingCallsChannel = null;
     await PushCallkitService.endAllCalls();
+    ChatRepository.clearCache();
     await _authRepo.signOut();
     if (mounted) setState(() => _signedInUserName = null);
   }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: _navigatorKey,
-      title: 'Talku',
-      debugShowCheckedModeBanner: false,
-      theme: TalkuTheme.light,
-      darkTheme: TalkuTheme.dark,
-      themeMode: ThemeMode.system,
-      home: _signedInUserName != null
-          ? MessagesHomeScreen(
-              currentUserName: _signedInUserName!,
-              onSignOut: _signOut,
-            )
-          : LoginScreen(
-              onSignedIn: (name) {
-                if (!SupabaseService.isReady) {
-                  setState(() => _signedInUserName = name);
-                }
-              },
-            ),
+    return ListenableBuilder(
+      listenable: ThemeController.instance,
+      builder: (context, _) => MaterialApp(
+        navigatorKey: _navigatorKey,
+        title: 'Talku',
+        debugShowCheckedModeBanner: false,
+        theme: TalkuTheme.light,
+        darkTheme: TalkuTheme.dark,
+        themeMode: ThemeController.instance.mode,
+        builder: (context, child) => ActiveCallHost(
+          child: child ?? const SizedBox.shrink(),
+        ),
+        home: _signedInUserName != null
+            ? MessagesHomeScreen(
+                currentUserName: _signedInUserName!,
+                onSignOut: _signOut,
+              )
+            : LoginScreen(
+                onSignedIn: (name) {
+                  if (!SupabaseService.isReady) {
+                    setState(() => _signedInUserName = name);
+                  }
+                },
+              ),
+      ),
     );
   }
 }

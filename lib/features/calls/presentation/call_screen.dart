@@ -3,14 +3,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:talku/core/theme/talku_colors.dart';
+import 'package:talku/core/widgets/talku_avatar.dart';
 import 'package:talku/features/calls/data/call_repository.dart';
+import 'package:talku/features/calls/data/call_ring_service.dart';
 import 'package:talku/features/calls/data/signaling_service.dart';
 import 'package:talku/features/calls/data/webrtc_service.dart';
+import 'package:talku/features/calls/presentation/active_call_overlay.dart';
 import 'package:talku/services/push_callkit_service.dart';
 import 'package:talku/services/supabase_service.dart';
 
-/// Active 1-on-1 Audio & Video Call screen (always Midnight Pine dark).
-/// Uses `flutter_webrtc` + Supabase Realtime Broadcast when configured.
+/// Restrained, native iOS/Signal-style Audio & Video Call screen:
+/// zero radial glow blobs, zero SaaS lock badges, clean centered header & timer.
 class CallScreen extends StatefulWidget {
   const CallScreen({
     super.key,
@@ -19,6 +22,7 @@ class CallScreen extends StatefulWidget {
     this.partnerId,
     this.isCaller = true,
     this.callId,
+    this.managedByOverlay = false,
   });
 
   final String partnerName;
@@ -26,6 +30,7 @@ class CallScreen extends StatefulWidget {
   final String? partnerId;
   final bool isCaller;
   final String? callId;
+  final bool managedByOverlay;
 
   @override
   State<CallScreen> createState() => _CallScreenState();
@@ -33,6 +38,7 @@ class CallScreen extends StatefulWidget {
 
 class _CallScreenState extends State<CallScreen> {
   final _callRepo = CallRepository();
+  final _ringService = CallRingService();
   final _signaling = SignalingService();
   final _webrtc = WebRtcService();
 
@@ -50,7 +56,9 @@ class _CallScreenState extends State<CallScreen> {
   Timer? _acceptRetryTimer;
   bool _offerSent = false;
   bool _offerReceived = false;
-  Offset _pipOffset = const Offset(16, 84);
+  bool _isConnected = false;
+  bool _isClosing = false;
+  Offset _pipOffset = const Offset(16, 72);
 
   bool get _isLive => SupabaseService.isReady && widget.partnerId != null;
 
@@ -58,18 +66,57 @@ class _CallScreenState extends State<CallScreen> {
   void initState() {
     super.initState();
     _activeCallId = widget.callId;
+    if (widget.managedByOverlay) {
+      ActiveCallController.instance.bindEndHandler(_endCall);
+    }
     if (_isLive) {
       _statusText = widget.isCaller ? 'Calling...' : 'Connecting...';
       _startLiveCall();
     } else {
       _startTimer();
     }
+    _syncOverlayState();
+  }
+
+  void _syncOverlayState() {
+    if (!widget.managedByOverlay) return;
+    ActiveCallController.instance.updateLiveInfo(
+      formattedDuration: _formattedDuration,
+      statusText: _statusText,
+      isMuted: _isMuted,
+      isVideoEnabled: _isVideoEnabled,
+      remoteHasVideo: _remoteHasVideo,
+      remoteRenderer: _isLive ? _webrtc.remoteRenderer : null,
+    );
+  }
+
+  void _setStatus(String text) {
+    if (!mounted) return;
+    setState(() => _statusText = text);
+    _syncOverlayState();
+  }
+
+  void _closeWithResult(String result) {
+    if (_isClosing) return;
+    _isClosing = true;
+    unawaited(_ringService.stop());
+    _timer?.cancel();
+    _ringTimeoutTimer?.cancel();
+    _acceptRetryTimer?.cancel();
+    if (widget.managedByOverlay) {
+      ActiveCallController.instance.finishCall(result);
+    } else if (mounted) {
+      Navigator.of(context).pop(result);
+    }
   }
 
   void _startTimer() {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _elapsedSeconds++);
+      if (mounted) {
+        setState(() => _elapsedSeconds++);
+        _syncOverlayState();
+      }
     });
   }
 
@@ -86,38 +133,34 @@ class _CallScreenState extends State<CallScreen> {
 
     _webrtc.onRemoteStream = () {
       if (!mounted) return;
-      setState(() {
-        _remoteHasVideo = true;
-        _statusText = widget.isVideo ? 'Connected · Video' : 'Connected · HD Audio';
-      });
-      _startTimer();
+      setState(() => _remoteHasVideo = true);
+      _syncOverlayState();
     };
 
     _webrtc.onConnectionState = (state) {
-      if (!mounted) return;
+      if (!mounted || _isClosing) return;
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _markConnected();
       } else if (state ==
           RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
-        setState(() => _statusText = 'Reconnecting...');
+        _setStatus('Reconnecting...');
         _webrtc.restartIce();
       }
     };
 
     _webrtc.onIceConnectionState = (state) {
-      if (!mounted) return;
+      if (!mounted || _isClosing) return;
       if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
         _markConnected();
-      } else if (state ==
-          RTCIceConnectionState.RTCIceConnectionStateChecking) {
-        setState(() => _statusText = 'Connecting media...');
+      } else if (state == RTCIceConnectionState.RTCIceConnectionStateChecking) {
+        _setStatus('Connecting media...');
       } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-        setState(() => _statusText = 'Connection failed — retrying...');
+        _setStatus('Connection failed — retrying...');
         _webrtc.restartIce();
       } else if (state ==
           RTCIceConnectionState.RTCIceConnectionStateDisconnected) {
-        setState(() => _statusText = 'Reconnecting...');
+        _setStatus('Reconnecting...');
         _webrtc.restartIce();
       }
     };
@@ -134,6 +177,7 @@ class _CallScreenState extends State<CallScreen> {
           calleeId: partnerId,
           isVideo: widget.isVideo,
         );
+        unawaited(_ringService.startRingback());
         if (_activeCallId != null) {
           _callStatusChannel = _callRepo.subscribeCallStatus(
             callId: _activeCallId!,
@@ -144,13 +188,14 @@ class _CallScreenState extends State<CallScreen> {
               } else if (status == 'declined' ||
                   status == 'ended' ||
                   status == 'missed') {
-                Navigator.of(context).pop(_formattedDuration);
+                unawaited(_ringService.stop());
+                _closeWithResult(_formattedDuration);
               }
             },
           );
           final myUser = SupabaseService.client.auth.currentUser;
-          final myName =
-              (myUser?.userMetadata?['display_name'] as String?) ?? 'Talku User';
+          final myName = (myUser?.userMetadata?['display_name'] as String?) ??
+              'Talku User';
           await PushCallkitService.notifyIncomingCall(
             callId: _activeCallId!,
             calleeId: partnerId,
@@ -159,7 +204,8 @@ class _CallScreenState extends State<CallScreen> {
           );
           _ringTimeoutTimer?.cancel();
           _ringTimeoutTimer = Timer(const Duration(seconds: 45), () async {
-            if (!mounted || _elapsedSeconds > 0) return;
+            if (!mounted || _isClosing || _offerSent || _isConnected) return;
+            await _ringService.stop();
             await _signaling.send('hangup', {'call_id': _activeCallId});
             if (_activeCallId != null) {
               await _callRepo.updateCallStatus(
@@ -167,23 +213,32 @@ class _CallScreenState extends State<CallScreen> {
                 status: 'missed',
               );
             }
-            if (mounted) Navigator.of(context).pop('Missed');
+            if (mounted) _closeWithResult('Missed');
           });
         }
-        // Wait for callee's `call-accepted` signal before creating/sending offer.
       } else {
-        setState(() => _statusText = 'Waiting for offer...');
+        _setStatus('Connecting...');
         if (_activeCallId != null) {
+          _callStatusChannel = _callRepo.subscribeCallStatus(
+            callId: _activeCallId!,
+            onStatusChanged: (status) {
+              if (!mounted || _isClosing) return;
+              if (status == 'declined' ||
+                  status == 'ended' ||
+                  status == 'missed') {
+                _closeWithResult(_formattedDuration);
+              }
+            },
+          );
           await _callRepo.updateCallStatus(
             callId: _activeCallId!,
             status: 'active',
           );
         }
-        // Retry `call-accepted` every 2s until the caller's SDP offer arrives.
         await _signaling.send('call-accepted', {'call_id': _activeCallId});
         _acceptRetryTimer?.cancel();
         _acceptRetryTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-          if (!mounted || _offerReceived) {
+          if (!mounted || _isClosing || _offerReceived) {
             _acceptRetryTimer?.cancel();
             return;
           }
@@ -192,6 +247,7 @@ class _CallScreenState extends State<CallScreen> {
       }
     } catch (e, st) {
       debugPrint('Talku Call error: $e\n$st');
+      unawaited(_ringService.stop());
       if (mounted) {
         setState(() => _statusText = 'Unable to start call: $e');
       }
@@ -199,11 +255,12 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   void _markConnected() {
+    if (_isClosing) return;
+    _isConnected = true;
     _ringTimeoutTimer?.cancel();
     _acceptRetryTimer?.cancel();
-    setState(() {
-      _statusText = widget.isVideo ? 'Connected · Video' : 'Connected · HD Audio';
-    });
+    unawaited(_ringService.stop());
+    _setStatus(widget.isVideo ? 'Connected · Video' : 'Connected · HD Audio');
     if (_timer == null || !_timer!.isActive) {
       _startTimer();
     }
@@ -213,10 +270,11 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   Future<void> _sendOffer() async {
-    if (_offerSent) return;
+    if (_offerSent || _isClosing) return;
     _offerSent = true;
     _ringTimeoutTimer?.cancel();
-    if (mounted) setState(() => _statusText = 'Sending offer...');
+    unawaited(_ringService.stop());
+    _setStatus('Connecting...');
     final offer = await _webrtc.createOffer();
     await _signaling.send('offer', {'sdp': offer.sdp, 'sdpType': offer.type});
   }
@@ -258,7 +316,8 @@ class _CallScreenState extends State<CallScreen> {
           await _webrtc.addIceCandidate(candidate);
         case 'hangup':
         case 'decline':
-          if (mounted) Navigator.of(context).pop(_formattedDuration);
+          unawaited(_ringService.stop());
+          if (mounted) _closeWithResult(_formattedDuration);
       }
     } catch (e, st) {
       debugPrint('Talku Signal ERROR ($event): $e\n$st');
@@ -271,6 +330,10 @@ class _CallScreenState extends State<CallScreen> {
     _timer?.cancel();
     _ringTimeoutTimer?.cancel();
     _acceptRetryTimer?.cancel();
+    if (widget.managedByOverlay) {
+      ActiveCallController.instance.bindEndHandler(null);
+    }
+    unawaited(_ringService.dispose());
     _callStatusChannel?.unsubscribe();
     _signaling.leave();
     _webrtc.dispose();
@@ -284,172 +347,103 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   Future<void> _endCall() async {
+    if (_isClosing) return;
+    final wasAnswered = _isConnected || _offerSent || !widget.isCaller;
+    final finalStatus = wasAnswered ? 'ended' : 'missed';
+    final resultLabel = wasAnswered ? _formattedDuration : 'Missed';
+    unawaited(_ringService.stop());
     if (_isLive) {
       await _signaling.send('hangup', {'call_id': _activeCallId});
       if (_activeCallId != null) {
         await _callRepo.updateCallStatus(
           callId: _activeCallId!,
-          status: _elapsedSeconds > 0 ? 'ended' : 'missed',
+          status: finalStatus,
         );
       }
       await PushCallkitService.endAllCalls();
     }
-    if (mounted) Navigator.of(context).pop(_formattedDuration);
+    if (mounted) _closeWithResult(resultLabel);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final scaffold = Scaffold(
       backgroundColor: TalkuColors.darkCanvas,
       body: SafeArea(
         child: Stack(
           children: [
-            if (_isVideoEnabled)
+            // Full-bleed video or clean iOS/Signal audio layout
+            if (_isVideoEnabled && _isLive && _remoteHasVideo)
               Positioned.fill(
-                child: Container(
-                  margin: const EdgeInsets.all(12),
-                  clipBehavior: Clip.antiAlias,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(24),
-                    gradient: const LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [Color(0xFF10221E), Color(0xFF081412)],
-                    ),
-                    border: Border.all(color: TalkuColors.darkBorder),
-                  ),
-                  child: (_isLive && _remoteHasVideo)
-                      ? RTCVideoView(
-                          _webrtc.remoteRenderer,
-                          objectFit:
-                              RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                        )
-                      : Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              CircleAvatar(
-                                radius: 44,
-                                backgroundColor: TalkuColors.darkOutgoingBubble,
-                                child: Text(
-                                  widget.partnerName[0].toUpperCase(),
-                                  style: const TextStyle(
-                                    fontSize: 32,
-                                    fontWeight: FontWeight.w700,
-                                    color: TalkuColors.darkPrimaryInk,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              Text(
-                                '${widget.partnerName} · $_statusText',
-                                style: const TextStyle(
-                                  color: TalkuColors.darkMutedInk,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                child: RTCVideoView(
+                  _webrtc.remoteRenderer,
+                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                 ),
               )
             else
-              Center(
+              Positioned.fill(
                 child: Column(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: TalkuColors.signalMint.withValues(alpha: 0.35),
-                          width: 4,
-                        ),
-                      ),
-                      child: CircleAvatar(
-                        radius: 52,
-                        backgroundColor: TalkuColors.darkOutgoingBubble,
-                        child: Text(
-                          widget.partnerName[0].toUpperCase(),
-                          style: const TextStyle(
-                            fontSize: 38,
-                            fontWeight: FontWeight.w700,
-                            color: TalkuColors.darkPrimaryInk,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 52),
                     Text(
                       widget.partnerName,
                       style: const TextStyle(
-                        fontSize: 24,
+                        fontSize: 28,
                         fontWeight: FontWeight.w600,
+                        letterSpacing: -0.5,
                         color: TalkuColors.darkPrimaryInk,
                       ),
                     ),
                     const SizedBox(height: 6),
-                    Text(
-                      _statusText,
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: TalkuColors.signalMint,
-                        fontWeight: FontWeight.w500,
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 28),
+                      child: Text(
+                        _elapsedSeconds > 0
+                            ? '$_statusText · $_formattedDuration'
+                            : _statusText,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          color: TalkuColors.darkMutedInk,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
+                    const Spacer(),
+                    TalkuAvatar(name: widget.partnerName, radius: 56),
+                    const Spacer(flex: 2),
                   ],
                 ),
               ),
 
-            // Top status bar
-            Positioned(
-              top: 16,
-              left: 24,
-              right: 24,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Row(
-                    children: [
-                      Icon(
-                        Icons.lock_outline_rounded,
-                        size: 14,
-                        color: TalkuColors.signalMint,
-                      ),
-                      SizedBox(width: 6),
-                      Text(
-                        'End-to-End P2P',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: TalkuColors.darkMutedInk,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Container(
+            // Top overlay timer when live remote video is visible
+            if (_isVideoEnabled && _isLive && _remoteHasVideo)
+              Positioned(
+                top: 16,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
+                      horizontal: 12,
+                      vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      color: TalkuColors.darkSurface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: TalkuColors.darkBorder),
+                      color: Colors.black.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(14),
                     ),
                     child: Text(
-                      _formattedDuration,
+                      '${widget.partnerName} · $_formattedDuration',
                       style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: TalkuColors.darkPrimaryInk,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.white,
                         fontFeatures: [FontFeature.tabularFigures()],
                       ),
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
 
             // Draggable Local PiP preview
             if (_isVideoEnabled)
@@ -460,8 +454,8 @@ class _CallScreenState extends State<CallScreen> {
                   onPanUpdate: (details) {
                     setState(() {
                       _pipOffset = Offset(
-                        (_pipOffset.dx - details.delta.dx).clamp(12, 240),
-                        (_pipOffset.dy + details.delta.dy).clamp(60, 480),
+                        (_pipOffset.dx - details.delta.dx).clamp(16, 240),
+                        (_pipOffset.dy + details.delta.dy).clamp(64, 460),
                       );
                     });
                   },
@@ -470,12 +464,15 @@ class _CallScreenState extends State<CallScreen> {
                     height: 148,
                     clipBehavior: Clip.antiAlias,
                     decoration: BoxDecoration(
-                      color: TalkuColors.darkIncomingBubble,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: TalkuColors.signalMint,
-                        width: 1.5,
-                      ),
+                      color: TalkuColors.darkSubtleSurface,
+                      borderRadius: BorderRadius.circular(14),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x52000000),
+                          offset: Offset(0, 6),
+                          blurRadius: 16,
+                        ),
+                      ],
                     ),
                     child: Stack(
                       children: [
@@ -491,26 +488,32 @@ class _CallScreenState extends State<CallScreen> {
                         else
                           Center(
                             child: Text(
-                              _isFrontCamera ? 'You (Front)' : 'You (Back)',
-                              textAlign: TextAlign.center,
+                              _isFrontCamera ? 'Front' : 'Back',
                               style: const TextStyle(
-                                fontSize: 11,
+                                fontSize: 12,
                                 color: TalkuColors.darkMutedInk,
                               ),
                             ),
                           ),
                         Positioned(
-                          right: 4,
-                          bottom: 4,
-                          child: IconButton(
-                            onPressed: () {
+                          right: 6,
+                          bottom: 6,
+                          child: GestureDetector(
+                            onTap: () {
                               setState(() => _isFrontCamera = !_isFrontCamera);
                               if (_isLive) _webrtc.switchCamera();
                             },
-                            icon: const Icon(
-                              Icons.cameraswitch_outlined,
-                              size: 18,
-                              color: TalkuColors.darkPrimaryInk,
+                            child: Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.5),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.cameraswitch_outlined,
+                                size: 16,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                         ),
@@ -520,68 +523,71 @@ class _CallScreenState extends State<CallScreen> {
                 ),
               ),
 
-            // Bottom Control Dock
+            // Clean unboxed native call controls at bottom (like FaceTime / Signal)
             Positioned(
-              left: 20,
-              right: 20,
-              bottom: 24,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  vertical: 14,
-                  horizontal: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: TalkuColors.darkSurface,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: TalkuColors.darkBorder),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    _CallControlButton(
-                      icon: _isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                      label: _isMuted ? 'Unmute' : 'Mute',
-                      isActive: _isMuted,
-                      onTap: () {
-                        setState(() => _isMuted = !_isMuted);
-                        if (_isLive) _webrtc.setMuted(_isMuted);
-                      },
-                    ),
-                    _CallControlButton(
-                      icon: _isSpeaker
-                          ? Icons.volume_up_rounded
-                          : Icons.hearing_rounded,
-                      label: 'Speaker',
-                      isActive: _isSpeaker,
-                      onTap: () {
-                        setState(() => _isSpeaker = !_isSpeaker);
-                        if (_isLive) _webrtc.setSpeaker(_isSpeaker);
-                      },
-                    ),
-                    _CallControlButton(
-                      icon: _isVideoEnabled
-                          ? Icons.videocam_rounded
-                          : Icons.videocam_off_rounded,
-                      label: 'Video',
-                      isActive: _isVideoEnabled,
-                      onTap: () {
-                        setState(() => _isVideoEnabled = !_isVideoEnabled);
-                        if (_isLive) _webrtc.setVideoEnabled(_isVideoEnabled);
-                      },
-                    ),
-                    _CallControlButton(
-                      icon: Icons.call_end_rounded,
-                      label: 'End',
-                      isDestructive: true,
-                      onTap: _endCall,
-                    ),
-                  ],
-                ),
+              left: 24,
+              right: 24,
+              bottom: 36,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  _CallControlButton(
+                    icon: _isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                    label: _isMuted ? 'Unmute' : 'Mute',
+                    isActive: _isMuted,
+                    onTap: () {
+                      setState(() => _isMuted = !_isMuted);
+                      if (_isLive) _webrtc.setMuted(_isMuted);
+                      _syncOverlayState();
+                    },
+                  ),
+                  _CallControlButton(
+                    icon: _isSpeaker
+                        ? Icons.volume_up_rounded
+                        : Icons.hearing_rounded,
+                    label: 'Speaker',
+                    isActive: _isSpeaker,
+                    onTap: () {
+                      setState(() => _isSpeaker = !_isSpeaker);
+                      if (_isLive) _webrtc.setSpeaker(_isSpeaker);
+                    },
+                  ),
+                  _CallControlButton(
+                    icon: _isVideoEnabled
+                        ? Icons.videocam_rounded
+                        : Icons.videocam_off_rounded,
+                    label: 'Video',
+                    isActive: _isVideoEnabled,
+                    onTap: () {
+                      setState(() => _isVideoEnabled = !_isVideoEnabled);
+                      if (_isLive) _webrtc.setVideoEnabled(_isVideoEnabled);
+                      _syncOverlayState();
+                    },
+                  ),
+                  _CallControlButton(
+                    icon: Icons.call_end_rounded,
+                    label: 'End',
+                    isDestructive: true,
+                    onTap: _endCall,
+                  ),
+                ],
               ),
             ),
           ],
         ),
       ),
+    );
+
+    if (widget.managedByOverlay) return scaffold;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          Navigator.of(context).pop(_formattedDuration);
+        }
+      },
+      child: scaffold,
     );
   }
 }
@@ -605,26 +611,24 @@ class _CallControlButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final bg = isDestructive
         ? TalkuColors.coralRed
-        : (isActive
-            ? TalkuColors.darkOutgoingBubble
-            : TalkuColors.darkIncomingBubble);
+        : (isActive ? Colors.white : Colors.white.withValues(alpha: 0.14));
     final fg = isDestructive
         ? Colors.white
-        : (isActive ? TalkuColors.signalMint : TalkuColors.darkPrimaryInk);
+        : (isActive ? TalkuColors.pineCharcoal : Colors.white);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         SizedBox(
-          width: 52,
-          height: 52,
+          width: 58,
+          height: 58,
           child: IconButton(
             onPressed: onTap,
             style: IconButton.styleFrom(backgroundColor: bg, foregroundColor: fg),
-            icon: Icon(icon),
+            icon: Icon(icon, size: 24),
           ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         Text(
           label,
           style: const TextStyle(

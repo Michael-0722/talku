@@ -1,9 +1,14 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:talku/core/theme/talku_colors.dart';
+import 'package:talku/core/widgets/talku_avatar.dart';
+import 'package:talku/features/calls/data/call_repository.dart';
+import 'package:talku/features/calls/data/call_ring_service.dart';
 import 'package:talku/services/push_callkit_service.dart';
 
 /// In-app incoming call dialog triggered by Supabase Realtime when Talku is open.
-class IncomingCallDialog extends StatelessWidget {
+class IncomingCallDialog extends StatefulWidget {
   const IncomingCallDialog({
     super.key,
     required this.call,
@@ -16,11 +21,61 @@ class IncomingCallDialog extends StatelessWidget {
   final VoidCallback onDecline;
 
   @override
+  State<IncomingCallDialog> createState() => _IncomingCallDialogState();
+}
+
+class _IncomingCallDialogState extends State<IncomingCallDialog> {
+  final _ringService = CallRingService();
+  final _callRepo = CallRepository();
+  RealtimeChannel? _callStatusChannel;
+  bool _dismissed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_ringService.startRingtone());
+    if (widget.call.callId.isNotEmpty) {
+      _callStatusChannel = _callRepo.subscribeCallStatus(
+        callId: widget.call.callId,
+        onStatusChanged: (status) {
+          if (!mounted || _dismissed) return;
+          if (status == 'missed' || status == 'ended' || status == 'declined') {
+            _dismissed = true;
+            unawaited(_ringService.stop());
+            Navigator.of(context).maybePop();
+          }
+        },
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _callStatusChannel?.unsubscribe();
+    unawaited(_ringService.dispose());
+    super.dispose();
+  }
+
+  void _handleDecline() {
+    if (_dismissed) return;
+    _dismissed = true;
+    unawaited(_ringService.stop());
+    widget.onDecline();
+  }
+
+  void _handleAccept() {
+    if (_dismissed) return;
+    _dismissed = true;
+    unawaited(_ringService.stop());
+    widget.onAccept();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Dialog(
       backgroundColor: TalkuColors.darkSurface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(20),
         side: const BorderSide(color: TalkuColors.darkBorder),
       ),
       child: Padding(
@@ -28,49 +83,28 @@ class IncomingCallDialog extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: TalkuColors.signalMint.withValues(alpha: 0.45),
-                  width: 3,
-                ),
-              ),
-              child: CircleAvatar(
-                radius: 36,
-                backgroundColor: TalkuColors.darkOutgoingBubble,
-                child: Text(
-                  call.callerName.isNotEmpty
-                      ? call.callerName[0].toUpperCase()
-                      : '?',
-                  style: const TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.w700,
-                    color: TalkuColors.darkPrimaryInk,
-                  ),
-                ),
-              ),
-            ),
+            TalkuAvatar(name: widget.call.callerName, radius: 40),
             const SizedBox(height: 16),
             Text(
-              call.callerName,
+              widget.call.callerName,
               style: const TextStyle(
                 fontSize: 20,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.3,
                 color: TalkuColors.darkPrimaryInk,
               ),
             ),
             const SizedBox(height: 4),
             Text(
-              call.isVideo ? 'Incoming Video Call...' : 'Incoming Audio Call...',
+              widget.call.isVideo
+                  ? 'Incoming video call'
+                  : 'Incoming audio call',
               style: const TextStyle(
-                fontSize: 13,
-                color: TalkuColors.signalMint,
-                fontWeight: FontWeight.w500,
+                fontSize: 13.5,
+                color: TalkuColors.darkMutedInk,
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 26),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
@@ -81,7 +115,7 @@ class IncomingCallDialog extends StatelessWidget {
                       width: 56,
                       height: 56,
                       child: IconButton.filled(
-                        onPressed: onDecline,
+                        onPressed: _handleDecline,
                         style: IconButton.styleFrom(
                           backgroundColor: TalkuColors.coralRed,
                           foregroundColor: Colors.white,
@@ -106,13 +140,13 @@ class IncomingCallDialog extends StatelessWidget {
                       width: 56,
                       height: 56,
                       child: IconButton.filled(
-                        onPressed: onAccept,
+                        onPressed: _handleAccept,
                         style: IconButton.styleFrom(
-                          backgroundColor: TalkuColors.signalMint,
-                          foregroundColor: TalkuColors.darkCanvas,
+                          backgroundColor: TalkuColors.deepEmerald,
+                          foregroundColor: Colors.white,
                         ),
                         icon: Icon(
-                          call.isVideo
+                          widget.call.isVideo
                               ? Icons.videocam_rounded
                               : Icons.call_rounded,
                         ),
