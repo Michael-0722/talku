@@ -73,7 +73,9 @@ class WebRtcService {
         await stream.addTrack(event.track);
         remoteRenderer.srcObject = stream;
       }
-      onRemoteStream?.call();
+      if (event.track.kind == 'video') {
+        onRemoteStream?.call();
+      }
     };
 
     _localStream = await navigator.mediaDevices.getUserMedia({
@@ -84,6 +86,7 @@ class WebRtcService {
     });
 
     for (final track in _localStream!.getTracks()) {
+      track.enabled = true;
       await _peerConnection!.addTrack(track, _localStream!);
     }
 

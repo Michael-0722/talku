@@ -97,6 +97,11 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final surface = Theme.of(context).extension<TalkuSurfaceTheme>()!;
+    final isDesktop = MediaQuery.sizeOf(context).width >= 900;
+
+    if (isDesktop) {
+      return _buildDesktopLayout(context, surface);
+    }
 
     return Scaffold(
       body: SafeArea(
@@ -105,40 +110,194 @@ class _LoginScreenState extends State<LoginScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 380),
-              child: Form(
-                key: _formKey,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: SvgPicture.asset(
-                        'assets/icons/talku_icon.svg',
-                        width: 46,
-                        height: 46,
-                        semanticsLabel: 'Talku',
-                      ),
+              child: _buildForm(surface, isDesktop: false),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDesktopLayout(BuildContext context, TalkuSurfaceTheme surface) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = isDark ? TalkuColors.signalMint : TalkuColors.deepEmerald;
+
+    return Scaffold(
+      backgroundColor:
+          isDark ? const Color(0xFF0E1012) : const Color(0xFFF2F4F6),
+      body: SafeArea(
+        child: Column(
+          children: [
+            // Top-left brand header (SeaTalk-style)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 22),
+              child: Row(
+                children: [
+                  SvgPicture.asset(
+                    'assets/icons/talku_icon.svg',
+                    width: 34,
+                    height: 34,
+                    semanticsLabel: 'Talku',
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    'Talku',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.4,
+                      color: accent,
                     ),
-                    const SizedBox(height: 20),
-                    Text(
-                      _isCreateAccount ? 'Create account' : 'Sign in to Talku',
-                      style: const TextStyle(
-                        fontSize: 26,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.5,
-                      ),
+                  ),
+                ],
+              ),
+            ),
+
+            // Centered two-column login workspace
+            Expanded(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 32,
+                    vertical: 16,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 940),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        // Left brand showcase
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 56),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 84,
+                                  height: 84,
+                                  decoration: BoxDecoration(
+                                    color: accent.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(24),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: SvgPicture.asset(
+                                    'assets/icons/talku_icon.svg',
+                                    width: 56,
+                                    height: 56,
+                                    semanticsLabel: 'Talku',
+                                  ),
+                                ),
+                                const SizedBox(height: 24),
+                                Text(
+                                  'Simple messaging\nand calls, everywhere.',
+                                  style: TextStyle(
+                                    fontSize: 32,
+                                    height: 1.18,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.7,
+                                    color: scheme.onSurface,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'Stay connected with your friends from your computer or phone in one clean workspace.',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    height: 1.48,
+                                    color: surface.mutedText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+
+                        // Right sign-in card (email/password — no QR code)
+                        Container(
+                          width: 400,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 32,
+                            vertical: 34,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF1C2024)
+                                : Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: surface.border,
+                              width: 1,
+                            ),
+                          ),
+                          child: _buildForm(surface, isDesktop: true),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      _isCreateAccount
-                          ? 'Set up your profile to message and call friends.'
-                          : 'Enter your email and password to continue.',
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: surface.mutedText,
-                      ),
-                    ),
-                    const SizedBox(height: 28),
+                  ),
+                ),
+              ),
+            ),
+
+            // Minimal footer
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 20),
+              child: Text(
+                '© 2026 Talku',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: surface.mutedText,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildForm(TalkuSurfaceTheme surface, {required bool isDesktop}) {
+    return Form(
+      key: _formKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!isDesktop) ...[
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SvgPicture.asset(
+                'assets/icons/talku_icon.svg',
+                width: 46,
+                height: 46,
+                semanticsLabel: 'Talku',
+              ),
+            ),
+            const SizedBox(height: 20),
+          ],
+          Text(
+            _isCreateAccount ? 'Create account' : 'Sign in to Talku',
+            textAlign: isDesktop ? TextAlign.center : TextAlign.start,
+            style: TextStyle(
+              fontSize: isDesktop ? 22 : 26,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.4,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _isCreateAccount
+                ? 'Set up your profile to message and call friends.'
+                : 'Enter your email and password to continue.',
+            textAlign: isDesktop ? TextAlign.center : TextAlign.start,
+            style: TextStyle(
+              fontSize: 13.5,
+              color: surface.mutedText,
+            ),
+          ),
+          const SizedBox(height: 26),
                     if (_errorMessage != null) ...[
                       Text(
                         _errorMessage!,
@@ -282,13 +441,8 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ],
                     ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+                    ],
+                  ),
+                );
   }
 }

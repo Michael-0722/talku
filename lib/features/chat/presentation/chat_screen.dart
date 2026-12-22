@@ -33,11 +33,13 @@ class ChatScreen extends StatefulWidget {
     this.partnerId,
     this.partnerName = 'Alex',
     this.isPartnerOnline = true,
+    this.showBackButton = true,
   });
 
   final String? partnerId;
   final String partnerName;
   final bool isPartnerOnline;
+  final bool showBackButton;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -817,13 +819,16 @@ class _ChatScreenState extends State<ChatScreen> {
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 56,
-        leadingWidth: 42,
-        titleSpacing: 0,
+        automaticallyImplyLeading: false,
+        leadingWidth: widget.showBackButton ? 42 : 0,
+        titleSpacing: widget.showBackButton ? 0 : 16,
         shape: Border(bottom: BorderSide(color: surface.border, width: 1)),
-        leading: IconButton(
-          onPressed: () => Navigator.of(context).maybePop(),
-          icon: const Icon(CupertinoIcons.chevron_back, size: 21),
-        ),
+        leading: widget.showBackButton
+            ? IconButton(
+                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(CupertinoIcons.chevron_back, size: 21),
+              )
+            : null,
         title: InkWell(
           onTap: _openChatInfo,
           borderRadius: BorderRadius.circular(10),

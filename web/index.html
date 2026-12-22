@@ -18,29 +18,94 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="Talku — Messaging and calling.">
+  <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0E1012" media="(prefers-color-scheme: dark)">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="talku">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Talku">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>talku</title>
+  <title>Talku</title>
   <link rel="manifest" href="manifest.json">
+  <style>
+    :root {
+      color-scheme: light dark;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #F2F4F6;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      html, body {
+        background: #080A0C;
+      }
+    }
+    .talku-loader {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: #FFFFFF;
+      color: #111315;
+    }
+    @media (prefers-color-scheme: dark) {
+      .talku-loader {
+        background: #0E1012;
+        color: #F3F4F6;
+      }
+    }
+    .talku-spinner {
+      width: 28px;
+      height: 28px;
+      border: 2.5px solid #E7EAEE;
+      border-top-color: #008F4C;
+      border-radius: 50%;
+      animation: talku-spin 0.75s linear infinite;
+    }
+    @media (prefers-color-scheme: dark) {
+      .talku-spinner {
+        border-color: #252A30;
+        border-top-color: #00B862;
+      }
+    }
+    .talku-loader-label {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.2px;
+      opacity: 0.75;
+    }
+    @keyframes talku-spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
-
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
+  <div class="talku-loader" id="talku-loader" aria-label="Loading Talku">
+    <div class="talku-spinner"></div>
+    <div class="talku-loader-label">Talku</div>
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var loader = document.getElementById('talku-loader');
+      if (loader) loader.remove();
+    });
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

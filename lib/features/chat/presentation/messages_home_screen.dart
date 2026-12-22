@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -31,6 +31,8 @@ class MessagesHomeScreen extends StatefulWidget {
   State<MessagesHomeScreen> createState() => _MessagesHomeScreenState();
 }
 
+enum _DesktopTab { chats, connect, profile }
+
 class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
   final _searchController = TextEditingController();
   final _friendshipRepo = FriendshipRepository();
@@ -46,6 +48,8 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
   bool _isActiveStatusOn = true;
   bool _unreadOnly = false;
   late List<ChatFriend> _friends;
+  _DesktopTab _desktopTab = _DesktopTab.chats;
+  ChatFriend? _selectedFriend;
 
   @override
   void initState() {
@@ -191,7 +195,7 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
       handle: '',
       avatarColor: Color(0xFF2B6F5E),
       isOnline: true,
-      lastMessage: 'Audio call · 14m',
+      lastMessage: 'Audio call Â· 14m',
       lastTime: 'Thu',
     ),
     ChatFriend(
@@ -223,12 +227,30 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
     }).toList();
   }
 
+  int get _totalUnreadCount =>
+      _friends.fold<int>(0, (sum, f) => sum + f.unreadCount);
+
+  String get _greetingText {
+    final hour = DateTime.now().hour;
+    if (hour < 12) return 'Good morning! Hope your day starts well.';
+    if (hour < 18) return 'Good afternoon! Select a chat to continue.';
+    return 'Good evening! Hope it has been a pleasant day.';
+  }
+
   Future<void> _openChat(ChatFriend friend) async {
     final index = _friends.indexWhere((f) => f.id == friend.id);
     if (index != -1 && _friends[index].unreadCount > 0) {
       setState(() {
         _friends[index] = _friends[index].copyWith(unreadCount: 0);
       });
+    }
+    final isDesktop = MediaQuery.sizeOf(context).width >= 900;
+    if (isDesktop) {
+      setState(() {
+        _desktopTab = _DesktopTab.chats;
+        _selectedFriend = index != -1 ? _friends[index] : friend;
+      });
+      return;
     }
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -260,6 +282,10 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
   }
 
   Future<void> _openConnectScreen({String? initialQuery}) async {
+    if (MediaQuery.sizeOf(context).width >= 900 && initialQuery == null) {
+      setState(() => _desktopTab = _DesktopTab.connect);
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ConnectScreen(
@@ -277,6 +303,10 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
   }
 
   void _openProfilePage() {
+    if (MediaQuery.sizeOf(context).width >= 900) {
+      setState(() => _desktopTab = _DesktopTab.profile);
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ProfileScreen(
@@ -308,6 +338,9 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
     final surface = Theme.of(context).extension<TalkuSurfaceTheme>()!;
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (MediaQuery.sizeOf(context).width >= 900) {
+      return _buildDesktopShell(context, surface, scheme, isDark);
+    }
     final query = _searchController.text.trim().toLowerCase();
     final storyFriends = _friends
         .where(
@@ -750,6 +783,538 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDesktopShell(
+    BuildContext context,
+    TalkuSurfaceTheme surface,
+    ColorScheme scheme,
+    bool isDark,
+  ) {
+    final chats = _filteredFriends;
+    final unreadTotal = _totalUnreadCount;
+    final accent = isDark ? TalkuColors.signalMint : TalkuColors.deepEmerald;
+
+    return Scaffold(
+      body: Row(
+        children: [
+          // 1. Far-left icon rail (SeaTalk-style)
+          Container(
+            width: 64,
+            decoration: BoxDecoration(
+              color: surface.subtleSurface,
+              border: Border(
+                right: BorderSide(color: surface.border, width: 1),
+              ),
+            ),
+            child: Column(
+              children: [
+                const SizedBox(height: 16),
+                InkWell(
+                  onTap: () => setState(() => _desktopTab = _DesktopTab.profile),
+                  borderRadius: BorderRadius.circular(22),
+                  child: Tooltip(
+                    message: _userName,
+                    child: TalkuAvatar(
+                      name: _userName,
+                      radius: 18,
+                      imageUrl: _userAvatarUrl,
+                      isOnline: _isActiveStatusOn,
+                      showOnlineDot: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 22),
+                _DesktopRailButton(
+                  icon: Icons.chat_bubble_rounded,
+                  tooltip: 'Chats',
+                  selected: _desktopTab == _DesktopTab.chats,
+                  accent: accent,
+                  muted: surface.mutedText,
+                  badgeCount: unreadTotal,
+                  onTap: () => setState(() => _desktopTab = _DesktopTab.chats),
+                ),
+                const SizedBox(height: 8),
+                _DesktopRailButton(
+                  icon: Icons.person_add_alt_1_rounded,
+                  tooltip: 'Connect / Add friend',
+                  selected: _desktopTab == _DesktopTab.connect,
+                  accent: accent,
+                  muted: surface.mutedText,
+                  onTap: () => setState(() => _desktopTab = _DesktopTab.connect),
+                ),
+                const Spacer(),
+                _DesktopRailButton(
+                  icon: Icons.settings_outlined,
+                  tooltip: 'Settings & Profile',
+                  selected: _desktopTab == _DesktopTab.profile,
+                  accent: accent,
+                  muted: surface.mutedText,
+                  onTap: () => setState(() => _desktopTab = _DesktopTab.profile),
+                ),
+                const SizedBox(height: 16),
+              ],
+            ),
+          ),
+
+          // 2. Middle conversation sidebar
+          Container(
+            width: 320,
+            decoration: BoxDecoration(
+              color: scheme.surface,
+              border: Border(
+                right: BorderSide(color: surface.border, width: 1),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Search + Add friend button
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 36,
+                          child: TextField(
+                            controller: _searchController,
+                            onChanged: (_) => setState(() {}),
+                            style: const TextStyle(fontSize: 13.5),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: 'Search',
+                              hintStyle: TextStyle(
+                                color: surface.mutedText,
+                                fontSize: 13.5,
+                              ),
+                              filled: true,
+                              fillColor: surface.subtleSurface,
+                              prefixIconConstraints: const BoxConstraints(
+                                minWidth: 34,
+                                minHeight: 36,
+                              ),
+                              prefixIcon: Icon(
+                                Icons.search_rounded,
+                                size: 17,
+                                color: surface.mutedText,
+                              ),
+                              suffixIcon: _searchController.text.isNotEmpty
+                                  ? IconButton(
+                                      padding: EdgeInsets.zero,
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        setState(() {});
+                                      },
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 15,
+                                      ),
+                                    )
+                                  : null,
+                              contentPadding:
+                                  const EdgeInsets.symmetric(vertical: 8),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide.none,
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide.none,
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide.none,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: Material(
+                          color: surface.subtleSurface,
+                          borderRadius: BorderRadius.circular(10),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () =>
+                                setState(() => _desktopTab = _DesktopTab.connect),
+                            child: Icon(
+                              Icons.add_rounded,
+                              size: 20,
+                              color: accent,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Filter strip (All / Unread)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: Row(
+                    children: [
+                      _FilterChip(
+                        label: 'All',
+                        selected: !_unreadOnly,
+                        onTap: () => setState(() => _unreadOnly = false),
+                      ),
+                      const SizedBox(width: 6),
+                      _FilterChip(
+                        label: unreadTotal > 0
+                            ? 'Unread ($unreadTotal)'
+                            : 'Unread',
+                        selected: _unreadOnly,
+                        onTap: () => setState(() => _unreadOnly = true),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Conversations list
+                Expanded(
+                  child: _friends.isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'No conversations yet',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: scheme.onSurface,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Add a friend to start chatting.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: surface.mutedText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : chats.isEmpty
+                          ? Center(
+                              child: Text(
+                                _unreadOnly
+                                    ? 'No unread messages'
+                                    : 'No results',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  color: surface.mutedText,
+                                ),
+                              ),
+                            )
+                          : ListView.builder(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              itemCount: chats.length,
+                              itemBuilder: (context, index) {
+                                final friend = chats[index];
+                                final hasUnread = friend.unreadCount > 0;
+                                final isOnline = SupabaseService.isReady
+                                    ? _onlineIds.contains(friend.id)
+                                    : friend.isOnline;
+                                final isSelected =
+                                    _desktopTab == _DesktopTab.chats &&
+                                        _selectedFriend?.id == friend.id;
+
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 2),
+                                  child: Material(
+                                    color: isSelected
+                                        ? surface.subtleSurface
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: InkWell(
+                                      onTap: () => _openChat(friend),
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 9,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            TalkuAvatar(
+                                              name: friend.name,
+                                              radius: 21,
+                                              isOnline: isOnline,
+                                              showOnlineDot: true,
+                                            ),
+                                            const SizedBox(width: 11),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      Expanded(
+                                                        child: Text(
+                                                          friend.name,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            fontSize: 14,
+                                                            fontWeight: hasUnread
+                                                                ? FontWeight
+                                                                    .w700
+                                                                : FontWeight
+                                                                    .w600,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      if (friend.lastTime
+                                                          .isNotEmpty) ...[
+                                                        const SizedBox(width: 6),
+                                                        Text(
+                                                          friend.lastTime,
+                                                          style: TextStyle(
+                                                            fontSize: 11.5,
+                                                            color: surface
+                                                                .mutedText,
+                                                            fontFeatures: const [
+                                                              FontFeature
+                                                                  .tabularFigures(),
+                                                            ],
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Row(
+                                                    children: [
+                                                      Expanded(
+                                                        child: Text(
+                                                          friend.lastMessage,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            fontSize: 12.5,
+                                                            fontWeight: hasUnread
+                                                                ? FontWeight
+                                                                    .w600
+                                                                : FontWeight
+                                                                    .w400,
+                                                            color: hasUnread
+                                                                ? scheme
+                                                                    .onSurface
+                                                                : surface
+                                                                    .mutedText,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      if (hasUnread) ...[
+                                                        const SizedBox(width: 6),
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 6,
+                                                            vertical: 2,
+                                                          ),
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: accent,
+                                                            borderRadius:
+                                                                BorderRadius
+                                                                    .circular(
+                                                              999,
+                                                            ),
+                                                          ),
+                                                          child: Text(
+                                                            '${friend.unreadCount}',
+                                                            style:
+                                                                const TextStyle(
+                                                              color:
+                                                                  Colors.white,
+                                                              fontSize: 10.5,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w700,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                ),
+              ],
+            ),
+          ),
+
+          // 3. Right main workspace pane
+          Expanded(
+            child: switch (_desktopTab) {
+              _DesktopTab.connect => ConnectScreen(
+                  key: const ValueKey('desktop-connect'),
+                  onFriendAdded: (friend) {
+                    if (_friends.any((f) => f.id == friend.id)) return;
+                    setState(() {
+                      _friends.insert(0, friend);
+                      _selectedFriend = friend;
+                      _desktopTab = _DesktopTab.chats;
+                    });
+                  },
+                ),
+              _DesktopTab.profile => ProfileScreen(
+                  key: const ValueKey('desktop-profile'),
+                  initialName: _userName,
+                  initialBio: _userBio,
+                  initialAvatarUrl: _userAvatarUrl,
+                  initialActiveStatus: _isActiveStatusOn,
+                  onSave: (name, bio) {
+                    setState(() {
+                      _userName = name;
+                      _userBio = bio;
+                    });
+                  },
+                  onAvatarChanged: (url) {
+                    setState(() => _userAvatarUrl = url);
+                  },
+                  onActiveStatusChanged: (enabled) {
+                    setState(() => _isActiveStatusOn = enabled);
+                    unawaited(_presenceService.setActiveStatus(enabled));
+                  },
+                  onSignOut: widget.onSignOut,
+                ),
+              _DesktopTab.chats => _selectedFriend != null
+                  ? ChatScreen(
+                      key: ValueKey(_selectedFriend!.id),
+                      partnerId: SupabaseService.isReady
+                          ? _selectedFriend!.id
+                          : null,
+                      partnerName: _selectedFriend!.name,
+                      isPartnerOnline: SupabaseService.isReady
+                          ? _onlineIds.contains(_selectedFriend!.id)
+                          : _selectedFriend!.isOnline,
+                      showBackButton: false,
+                    )
+                  : ColoredBox(
+                      color: Theme.of(context).scaffoldBackgroundColor,
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SvgPicture.asset(
+                              'assets/icons/talku_icon.svg',
+                              width: 56,
+                              height: 56,
+                            ),
+                            const SizedBox(height: 16),
+                            Text(
+                              _greetingText,
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                color: surface.mutedText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DesktopRailButton extends StatelessWidget {
+  const _DesktopRailButton({
+    required this.icon,
+    required this.tooltip,
+    required this.selected,
+    required this.accent,
+    required this.muted,
+    required this.onTap,
+    this.badgeCount = 0,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final bool selected;
+  final Color accent;
+  final Color muted;
+  final VoidCallback onTap;
+  final int badgeCount;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: selected ? accent.withValues(alpha: 0.14) : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(icon, size: 22, color: selected ? accent : muted),
+                if (badgeCount > 0)
+                  Positioned(
+                    right: 5,
+                    top: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: TalkuColors.coralRed,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        badgeCount > 99 ? '99+' : '$badgeCount',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );

@@ -133,6 +133,11 @@ class CallRepository {
           event: PostgresChangeEvent.insert,
           schema: 'public',
           table: 'calls',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'callee_id',
+            value: myId,
+          ),
           callback: (payload) async {
             final row = payload.newRecord;
             if (row['callee_id'] != myId || row['status'] != 'ringing') return;

@@ -178,64 +178,87 @@ class _ActiveCallHostState extends State<ActiveCallHost>
     final session = _controller.session;
     final isMinimized = _controller.isMinimized;
 
-    return Stack(
-      children: [
-        // Normal app Navigator (always usable when call is minimized).
-        widget.child,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final padding = MediaQuery.viewPaddingOf(context);
+        final isVideoCard = _controller.isVideoEnabled &&
+            _controller.remoteHasVideo &&
+            _controller.remoteRenderer != null;
+        final cardWidth = isVideoCard ? 112.0 : 212.0;
+        final cardHeight = isVideoCard ? 156.0 : 58.0;
 
-        // Single persistent CallScreen mounted above Navigator, inside its own
-        // Overlay so IconButton tooltips and Material overlays work properly.
-        if (session != null)
-          Positioned.fill(
-            child: IgnorePointer(
-              ignoring: isMinimized,
-              child: Offstage(
-                offstage: isMinimized,
-                child: _StaticOverlay(
-                  child: Material(
-                    color: TalkuColors.darkCanvas,
-                    child: CallScreen(
-                      key: ValueKey('active_call_${_controller.sessionToken}'),
-                      partnerId: session.partnerId,
-                      partnerName: session.partnerName,
-                      isVideo: session.isVideo,
-                      isCaller: session.isCaller,
-                      callId: session.callId,
-                      managedByOverlay: true,
+        final minX = 8.0;
+        final maxX = (constraints.maxWidth - cardWidth - 8.0)
+            .clamp(minX, double.infinity);
+        final minY = padding.top + 8.0;
+        final maxY =
+            (constraints.maxHeight - cardHeight - padding.bottom - 8.0)
+                .clamp(minY, double.infinity);
+
+        final current = _bubbleOffset ?? Offset(maxX, minY + 56.0);
+        final clampedX = current.dx.clamp(minX, maxX);
+        final clampedY = current.dy.clamp(minY, maxY);
+
+        return Stack(
+          children: [
+            // Normal app Navigator (always usable when call is minimized).
+            widget.child,
+
+            // Single persistent CallScreen mounted above Navigator, inside its own
+            // Overlay so IconButton tooltips and Material overlays work properly.
+            if (session != null)
+              Positioned.fill(
+                child: IgnorePointer(
+                  ignoring: isMinimized,
+                  child: Offstage(
+                    offstage: isMinimized,
+                    child: _StaticOverlay(
+                      child: Material(
+                        color: TalkuColors.darkCanvas,
+                        child: CallScreen(
+                          key: ValueKey(
+                            'active_call_${_controller.sessionToken}',
+                          ),
+                          partnerId: session.partnerId,
+                          partnerName: session.partnerName,
+                          isVideo: session.isVideo,
+                          isCaller: session.isCaller,
+                          callId: session.callId,
+                          managedByOverlay: true,
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
 
-        // Draggable floating bubble / PiP card when minimized.
-        if (session != null && isMinimized)
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final padding = MediaQuery.viewPaddingOf(context);
-              final isVideoCard = _controller.isVideoEnabled &&
-                  _controller.remoteHasVideo &&
-                  _controller.remoteRenderer != null;
-              final cardWidth = isVideoCard ? 112.0 : 212.0;
-              final cardHeight = isVideoCard ? 156.0 : 58.0;
+            // Keep remote audio renderer active (not Offstage) while minimized
+            // so Web / iOS Safari never mutes audio when switching back to chat.
+            if (session != null &&
+                isMinimized &&
+                !isVideoCard &&
+                _controller.remoteRenderer != null)
+              Positioned(
+                left: 0,
+                top: 0,
+                width: 1,
+                height: 1,
+                child: IgnorePointer(
+                  child: Opacity(
+                    opacity: 0.01,
+                    child: RTCVideoView(_controller.remoteRenderer!),
+                  ),
+                ),
+              ),
 
-              final minX = 4.0;
-              final maxX = (constraints.maxWidth - cardWidth - 4.0)
-                  .clamp(minX, double.infinity);
-              final minY = padding.top + 4.0;
-              final maxY =
-                  (constraints.maxHeight - cardHeight - padding.bottom - 4.0)
-                      .clamp(minY, double.infinity);
-
-              final current = _bubbleOffset ?? Offset(maxX, minY + 52.0);
-              final clampedX = current.dx.clamp(minX, maxX);
-              final clampedY = current.dy.clamp(minY, maxY);
-
-              return Positioned(
+            // Draggable floating bubble / PiP card (direct child of Stack so
+            // Positioned coordinates work correctly and never stick at top-left).
+            if (session != null && isMinimized)
+              Positioned(
                 left: clampedX,
                 top: clampedY,
                 child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
                   onPanUpdate: (details) {
                     setState(() {
                       _bubbleOffset = Offset(
@@ -264,10 +287,10 @@ class _ActiveCallHostState extends State<ActiveCallHost>
                           ),
                   ),
                 ),
-              );
-            },
-          ),
-      ],
+              ),
+          ],
+        );
+      },
     );
   }
 }

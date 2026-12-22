@@ -372,6 +372,22 @@ class _CallScreenState extends State<CallScreen> {
       body: SafeArea(
         child: Stack(
           children: [
+            // Keep remote RTCVideoView mounted for audio playback on Web / iOS Safari
+            // even in audio-only calls (browsers silence unmounted remote audio tracks).
+            if (_isLive && !(_isVideoEnabled && _remoteHasVideo))
+              Positioned(
+                left: 0,
+                top: 0,
+                width: 1,
+                height: 1,
+                child: IgnorePointer(
+                  child: Opacity(
+                    opacity: 0.01,
+                    child: RTCVideoView(_webrtc.remoteRenderer),
+                  ),
+                ),
+              ),
+
             // Full-bleed video or clean iOS/Signal audio layout
             if (_isVideoEnabled && _isLive && _remoteHasVideo)
               Positioned.fill(
