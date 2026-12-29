@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:talku/core/theme/talku_colors.dart';
+import 'package:talku/core/utils/net_guard.dart';
 import 'package:talku/core/utils/permissions_helper.dart';
 import 'package:talku/core/widgets/talku_avatar.dart';
 import 'package:talku/features/chat/data/chat_repository.dart';
@@ -33,7 +34,8 @@ class MessagesHomeScreen extends StatefulWidget {
 
 enum _DesktopTab { chats, connect, profile }
 
-class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
+class _MessagesHomeScreenState extends State<MessagesHomeScreen>
+    with WidgetsBindingObserver {
   final _searchController = TextEditingController();
   final _friendshipRepo = FriendshipRepository();
   final _chatRepo = ChatRepository();
@@ -50,16 +52,25 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
   late List<ChatFriend> _friends;
   _DesktopTab _desktopTab = _DesktopTab.chats;
   ChatFriend? _selectedFriend;
+  bool _isRefreshingInbox = false;
+  bool _pendingInboxRefresh = false;
+  String? _inboxError;
 
   @override
   void initState() {
     super.initState();
-    _friends = SupabaseService.isReady ? [] : _demoFriends;
+    WidgetsBinding.instance.addObserver(this);
+    if (SupabaseService.isReady) {
+      // Stale-while-revalidate: show cached inbox immediately on first frame.
+      _friends = ChatRepository.getCachedInbox() ?? [];
+    } else {
+      _friends = List<ChatFriend>.from(_demoFriends);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(PermissionsHelper.requestInitialPermissions());
     });
     if (SupabaseService.isReady) {
-      _loadFromSupabase();
+      unawaited(_loadFromSupabase());
       _presenceService.joinPresence(
         (ids) {
           if (!mounted) return;
@@ -68,6 +79,13 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
         showActive: _isActiveStatusOn,
       );
       _subscribeInboxUpdates();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && SupabaseService.isReady) {
+      unawaited(_loadFromSupabase());
     }
   }
 
@@ -121,43 +139,80 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
   }
 
   Future<void> _loadFromSupabase() async {
-    final profile = await _profileRepo.getMyProfile();
-    final accepted = await _friendshipRepo.getAcceptedFriends();
-    final summaries = await _chatRepo.fetchConversationSummaries();
-    if (!mounted) return;
-    setState(() {
-      if (profile != null) {
-        _userName = profile.displayName;
-        _userBio = profile.bio;
-        if (profile.inviteCode.isNotEmpty) {
-          _userInviteCode = profile.inviteCode;
+    // Coalesce bursty realtime events so only one inbox fetch runs at a time.
+    if (_isRefreshingInbox) {
+      _pendingInboxRefresh = true;
+      return;
+    }
+    _isRefreshingInbox = true;
+    try {
+      final results = await Future.wait<dynamic>([
+        _profileRepo.getMyProfile().then<dynamic>(
+          (v) => v,
+          onError: (_) => null,
+        ),
+        _friendshipRepo.getAcceptedFriends(),
+        _chatRepo.fetchConversationSummaries(),
+      ]);
+      final profile = results[0];
+      final accepted = results[1] as List;
+      final summaries = results[2] as Map<String, ConversationSummary>;
+      if (!mounted) return;
+      setState(() {
+        _inboxError = null;
+        if (profile != null) {
+          _userName = profile.displayName as String;
+          _userBio = profile.bio as String;
+          if ((profile.inviteCode as String).isNotEmpty) {
+            _userInviteCode = profile.inviteCode as String;
+          }
+          final avatarUrl = profile.avatarUrl as String?;
+          if (avatarUrl != null && avatarUrl.isNotEmpty) {
+            _userAvatarUrl = avatarUrl;
+          }
         }
-        if (profile.avatarUrl != null && profile.avatarUrl!.isNotEmpty) {
-          _userAvatarUrl = profile.avatarUrl;
+        final sorted = accepted.toList()
+          ..sort((a, b) {
+            final at = summaries[a.id]?.lastTimestamp ??
+                DateTime.fromMillisecondsSinceEpoch(0);
+            final bt = summaries[b.id]?.lastTimestamp ??
+                DateTime.fromMillisecondsSinceEpoch(0);
+            return bt.compareTo(at);
+          });
+        _friends = sorted.map((u) {
+          final summary = summaries[u.id];
+          return ChatFriend(
+            id: u.id as String,
+            name: u.displayName as String,
+            handle: '',
+            avatarColor: TalkuColors.deepEmerald,
+            isOnline: _onlineIds.contains(u.id),
+            lastMessage: summary?.lastMessage ?? 'Start a conversation',
+            lastTime: summary?.lastTime ?? '',
+            unreadCount: summary?.unreadCount ?? 0,
+          );
+        }).toList();
+        ChatRepository.setCachedInbox(_friends);
+        if (_selectedFriend != null) {
+          final updatedIdx =
+              _friends.indexWhere((f) => f.id == _selectedFriend!.id);
+          _selectedFriend = updatedIdx != -1 ? _friends[updatedIdx] : null;
         }
-      }
-      final sorted = accepted.toList()
-        ..sort((a, b) {
-          final at = summaries[a.id]?.lastTimestamp ??
-              DateTime.fromMillisecondsSinceEpoch(0);
-          final bt = summaries[b.id]?.lastTimestamp ??
-              DateTime.fromMillisecondsSinceEpoch(0);
-          return bt.compareTo(at);
-        });
-      _friends = sorted.map((u) {
-        final summary = summaries[u.id];
-        return ChatFriend(
-          id: u.id,
-          name: u.displayName,
-          handle: '',
-          avatarColor: TalkuColors.deepEmerald,
-          isOnline: _onlineIds.contains(u.id),
-          lastMessage: summary?.lastMessage ?? 'Start a conversation',
-          lastTime: summary?.lastTime ?? '',
-          unreadCount: summary?.unreadCount ?? 0,
+      });
+    } catch (e) {
+      NetGuard.logOp('inbox.load', state: 'failed', error: e);
+      if (mounted) {
+        setState(
+          () => _inboxError = 'Offline or slow connection. Pull to retry.',
         );
-      }).toList();
-    });
+      }
+    } finally {
+      _isRefreshingInbox = false;
+      if (_pendingInboxRefresh && mounted) {
+        _pendingInboxRefresh = false;
+        unawaited(_loadFromSupabase());
+      }
+    }
   }
 
   static const List<ChatFriend> _demoFriends = [
@@ -211,8 +266,10 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
 
   @override
   void dispose() {
-    _inboxChannel?.unsubscribe();
-    _presenceService.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(SupabaseService.removeChannel(_inboxChannel));
+    _inboxChannel = null;
+    unawaited(_presenceService.dispose());
     _searchController.dispose();
     super.dispose();
   }
@@ -599,6 +656,32 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
                       label: 'Unread',
                       selected: _unreadOnly,
                       onTap: () => setState(() => _unreadOnly = true),
+                    ),
+                  ],
+                ),
+              ),
+
+            // Offline / sync warning strip
+            if (_inboxError != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _inboxError!,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: TalkuColors.warmAmber,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _loadFromSupabase,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('Retry'),
                     ),
                   ],
                 ),
@@ -1180,6 +1263,7 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
             child: switch (_desktopTab) {
               _DesktopTab.connect => ConnectScreen(
                   key: const ValueKey('desktop-connect'),
+                  isEmbedded: true,
                   onFriendAdded: (friend) {
                     if (_friends.any((f) => f.id == friend.id)) return;
                     setState(() {
@@ -1191,6 +1275,7 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen> {
                 ),
               _DesktopTab.profile => ProfileScreen(
                   key: const ValueKey('desktop-profile'),
+                  isEmbedded: true,
                   initialName: _userName,
                   initialBio: _userBio,
                   initialAvatarUrl: _userAvatarUrl,

@@ -1,5 +1,13 @@
 import 'dart:js_interop';
 
+@JS('window')
+external _JSWindow get _jsWindow;
+
+@JS()
+extension type _JSWindow._(JSObject _) implements JSObject {
+  external void focus();
+}
+
 @JS('Notification')
 extension type _JSNotification._(JSObject _) implements JSObject {
   external static String get permission;
@@ -8,6 +16,8 @@ extension type _JSNotification._(JSObject _) implements JSObject {
     String title,
     _JSNotificationOptions options,
   );
+  external set onclick(JSFunction? handler);
+  external void close();
 }
 
 @JS()
@@ -36,7 +46,7 @@ void showWebNotification({
 }) {
   try {
     if (_JSNotification.permission != 'granted') return;
-    _JSNotification(
+    final notification = _JSNotification(
       title,
       _JSNotificationOptions(
         body: body,
@@ -44,6 +54,12 @@ void showWebNotification({
         icon: 'icons/Icon-192.png',
       ),
     );
+    notification.onclick = (() {
+      try {
+        _jsWindow.focus();
+        notification.close();
+      } catch (_) {}
+    }).toJS;
   } catch (_) {
     // Ignore unsupported browser notification errors.
   }

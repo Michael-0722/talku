@@ -31,25 +31,22 @@ class CallRingService {
   Future<void> startRingtone() =>
       _playAsset('assets/audio/ringtone.wav', volume: 0.78);
 
-  /// Stops any currently playing ringtone or ringback tone.
+  /// Stops and disposes the underlying player immediately so native mobile
+  /// audio focus is released back to WebRTC voice chat (preventing muted mic).
   Future<void> stop() async {
     final player = _player;
+    _player = null;
     if (player == null) return;
     try {
       if (player.playing) {
         await player.stop();
       }
+      await player.dispose();
     } catch (_) {}
   }
 
   Future<void> dispose() async {
     _disposed = true;
-    final player = _player;
-    _player = null;
-    if (player == null) return;
-    try {
-      await player.stop();
-      await player.dispose();
-    } catch (_) {}
+    await stop();
   }
 }

@@ -41,9 +41,14 @@ class PushCallkitService {
   static StreamSubscription<CallEvent?>? _callkitSub;
   static StreamSubscription<String>? _tokenSub;
 
+  static bool get _isMobile =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
   /// Attempts to initialize Firebase (safe no-op if platform config files aren't added yet).
   static Future<bool> initializeFirebase() async {
-    if (kIsWeb || _firebaseReady) return _firebaseReady;
+    if (!_isMobile || _firebaseReady) return _firebaseReady;
     try {
       await Firebase.initializeApp();
       FirebaseMessaging.onBackgroundMessage(talkuFirebaseBackgroundHandler);
@@ -60,7 +65,7 @@ class PushCallkitService {
     required void Function(IncomingCallData call) onCallAccepted,
     required void Function(IncomingCallData call) onCallDeclined,
   }) async {
-    if (kIsWeb) return;
+    if (!_isMobile) return;
     // Always listen to CallKit events (accept/decline/timeout).
     await _callkitSub?.cancel();
     _callkitSub = FlutterCallkitIncoming.onEvent.listen((event) {
@@ -191,8 +196,12 @@ class PushCallkitService {
   }
 
   static Future<void> endAllCalls() async {
-    if (kIsWeb) return;
-    await FlutterCallkitIncoming.endAllCalls();
+    if (!_isMobile || !SupabaseService.isReady) return;
+    try {
+      await FlutterCallkitIncoming.endAllCalls().timeout(
+        const Duration(seconds: 2),
+      );
+    } catch (_) {}
   }
 
   static Future<void> dispose() async {

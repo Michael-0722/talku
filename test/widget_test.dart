@@ -4,9 +4,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:talku/app.dart';
 
 void main() {
-  testWidgets('Talku full flow: Auth -> Messages Home -> Chat -> Call', (
+  testWidgets('Talku mobile flow: Auth -> Inbox -> Chat -> Call -> Minimize', (
     WidgetTester tester,
   ) async {
+    tester.view.physicalSize = const Size(430, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     await tester.pumpWidget(const ProviderScope(child: TalkuApp()));
     await tester.pumpAndSettle();
 
@@ -47,13 +52,86 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Hello Talku!'), findsOneWidget);
 
-    // 5. Open Audio Call -> End Call
+    // 5. Open Audio Call -> Minimize to floating pill -> Maximize -> End Call
     await tester.tap(find.byTooltip('Audio Call'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Connected · HD Audio'), findsOneWidget);
 
+    // Minimize via the new top-left minimize button and ensure it doesn't stick at (0,0)
+    await tester.tap(find.byTooltip('Minimize call'));
+    await tester.pumpAndSettle();
+    final pillFinder = find.text('Tsunayoshi').last;
+    expect(pillFinder, findsOneWidget);
+    final pillTopLeft = tester.getTopLeft(pillFinder);
+    expect(pillTopLeft.dx, greaterThan(100));
+
+    // Tap floating pill to restore full call screen, then end call
+    await tester.tap(pillFinder);
+    await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.call_end_rounded));
     await tester.pumpAndSettle();
     expect(find.text('Active now'), findsOneWidget);
+  });
+
+  testWidgets('Talku desktop flow: SeaTalk login -> 3-column shell -> Sign Out', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const ProviderScope(child: TalkuApp()));
+    await tester.pumpAndSettle();
+
+    // SeaTalk-style desktop login showcase is visible
+    expect(find.textContaining('Simple messaging'), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Email'),
+      'desktop@example.com',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Password'),
+      'secret123',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Sign In'));
+    await tester.pumpAndSettle();
+
+    // Desktop 3-column shell: open a chat in the right pane
+    await tester.tap(find.text('Free for a quick call tonight?'));
+    await tester.pumpAndSettle();
+    expect(find.text('Active now'), findsOneWidget);
+
+    // Desktop Messenger-style Video Call: PiP -> Side-by-Side Split -> End
+    await tester.tap(find.byTooltip('Video Call'));
+    await tester.pumpAndSettle();
+    expect(find.text('You'), findsOneWidget);
+    expect(find.byTooltip('Switch to Side-by-Side view'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Switch to Side-by-Side view'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Switch to Picture-in-Picture'), findsOneWidget);
+    expect(find.text('Camera preview (Front)'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.call_end_rounded));
+    await tester.pumpAndSettle();
+
+    // Switch to Connect tab on left rail
+    await tester.tap(find.byTooltip('Connect / Add friend'));
+    await tester.pumpAndSettle();
+    expect(find.text('New connection'), findsOneWidget);
+
+    // Switch to Profile tab and Sign Out (must return to LoginScreen, not black screen)
+    await tester.tap(find.byTooltip('Settings & Profile'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Sign Out'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('Sign Out'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Simple messaging'), findsOneWidget);
   });
 }

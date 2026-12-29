@@ -6,6 +6,7 @@ import 'package:talku/core/widgets/talku_avatar.dart';
 import 'package:talku/features/calls/data/call_repository.dart';
 import 'package:talku/features/calls/data/call_ring_service.dart';
 import 'package:talku/services/push_callkit_service.dart';
+import 'package:talku/services/supabase_service.dart';
 
 /// In-app incoming call dialog triggered by Supabase Realtime when Talku is open.
 class IncomingCallDialog extends StatefulWidget {
@@ -37,6 +38,7 @@ class _IncomingCallDialogState extends State<IncomingCallDialog> {
     if (widget.call.callId.isNotEmpty) {
       _callStatusChannel = _callRepo.subscribeCallStatus(
         callId: widget.call.callId,
+        subscriberTag: 'dialog',
         onStatusChanged: (status) {
           if (!mounted || _dismissed) return;
           if (status == 'missed' || status == 'ended' || status == 'declined') {
@@ -51,7 +53,8 @@ class _IncomingCallDialogState extends State<IncomingCallDialog> {
 
   @override
   void dispose() {
-    _callStatusChannel?.unsubscribe();
+    unawaited(SupabaseService.removeChannel(_callStatusChannel));
+    _callStatusChannel = null;
     unawaited(_ringService.dispose());
     super.dispose();
   }
@@ -78,8 +81,10 @@ class _IncomingCallDialogState extends State<IncomingCallDialog> {
         borderRadius: BorderRadius.circular(20),
         side: const BorderSide(color: TalkuColors.darkBorder),
       ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -166,6 +171,7 @@ class _IncomingCallDialogState extends State<IncomingCallDialog> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

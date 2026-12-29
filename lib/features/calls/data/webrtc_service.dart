@@ -135,10 +135,27 @@ class WebRtcService {
     await pc.restartIce();
   }
 
+  bool get hasVideoTrack =>
+      (_localStream?.getVideoTracks().isNotEmpty ?? false);
+
   void setMuted(bool muted) {
     final audioTracks = _localStream?.getAudioTracks() ?? [];
     for (final track in audioTracks) {
       track.enabled = !muted;
+    }
+  }
+
+  /// Re-asserts local microphone enablement and mobile speaker routing
+  /// after ringtone/ringback audio focus is released.
+  Future<void> ensureAudioActive({
+    required bool muted,
+    required bool speakerOn,
+  }) async {
+    setMuted(muted);
+    if (!kIsWeb) {
+      try {
+        await Helper.setSpeakerphoneOn(speakerOn);
+      } catch (_) {}
     }
   }
 

@@ -17,4 +17,17 @@ abstract final class SupabaseService {
     );
     _initialized = true;
   }
+
+  /// Safely unsubscribes and removes a Realtime channel from the client registry
+  /// so reusing the same topic later never collides with a stale channel.
+  static Future<void> removeChannel(RealtimeChannel? channel) async {
+    if (channel == null || !_initialized) return;
+    try {
+      await client.removeChannel(channel);
+    } catch (_) {
+      try {
+        await channel.unsubscribe();
+      } catch (_) {}
+    }
+  }
 }

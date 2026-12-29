@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -16,10 +17,12 @@ class ConnectScreen extends StatefulWidget {
     super.key,
     required this.onFriendAdded,
     this.initialQuery,
+    this.isEmbedded = false,
   });
 
   final void Function(ChatFriend friend) onFriendAdded;
   final String? initialQuery;
+  final bool isEmbedded;
 
   @override
   State<ConnectScreen> createState() => _ConnectScreenState();
@@ -34,8 +37,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
   List<UserProfile> _searchResults = [];
   List<FriendRequestItem> _incomingRequests = [];
   final Set<String> _sentIds = {};
+  final Set<String> _respondingIds = {};
+  Timer? _searchDebounce;
+  int _searchSeq = 0;
   bool _isSearching = false;
   bool _loadingRequests = false;
+  String? _searchError;
 
   bool get _isCupertino =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
@@ -59,6 +66,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -66,8 +74,15 @@ class _ConnectScreenState extends State<ConnectScreen> {
   Future<void> _loadInitial() async {
     setState(() => _loadingRequests = true);
     try {
-      final profile = await _profileRepo.getMyProfile();
-      final requests = await _friendshipRepo.getIncomingRequests();
+      final results = await Future.wait<dynamic>([
+        _profileRepo.getMyProfile().then<dynamic>(
+          (v) => v,
+          onError: (_) => null,
+        ),
+        _friendshipRepo.getIncomingRequests(),
+      ]);
+      final profile = results[0] as UserProfile?;
+      final requests = results[1] as List<FriendRequestItem>;
       if (!mounted) return;
       setState(() {
         if (profile != null && profile.inviteCode.isNotEmpty) {
@@ -75,9 +90,39 @@ class _ConnectScreenState extends State<ConnectScreen> {
         }
         _incomingRequests = requests;
       });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not load friend requests.')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _loadingRequests = false);
     }
+  }
+
+  void _onSearchChanged(String query) {
+    _searchDebounce?.cancel();
+    if (!SupabaseService.isReady) {
+      setState(() {});
+      return;
+    }
+    if (query.trim().isEmpty) {
+      _searchSeq++;
+      setState(() {
+        _searchResults = [];
+        _isSearching = false;
+        _searchError = null;
+      });
+      return;
+    }
+    setState(() {
+      _isSearching = true;
+      _searchError = null;
+    });
+    _searchDebounce = Timer(const Duration(milliseconds: 280), () {
+      unawaited(_runSearch(query));
+    });
   }
 
   Future<void> _runSearch(String query) async {
@@ -86,15 +131,28 @@ class _ConnectScreenState extends State<ConnectScreen> {
       return;
     }
     if (query.trim().isEmpty) {
-      setState(() => _searchResults = []);
+      setState(() {
+        _searchResults = [];
+        _isSearching = false;
+        _searchError = null;
+      });
       return;
     }
-    setState(() => _isSearching = true);
+    final seq = ++_searchSeq;
+    setState(() {
+      _isSearching = true;
+      _searchError = null;
+    });
     try {
       final results = await _friendshipRepo.searchUsers(query);
-      if (mounted) setState(() => _searchResults = results);
+      // Ignore stale out-of-order responses superseded by newer keystrokes.
+      if (!mounted || seq != _searchSeq) return;
+      setState(() => _searchResults = results);
+    } catch (_) {
+      if (!mounted || seq != _searchSeq) return;
+      setState(() => _searchError = 'Search timed out. Check connection.');
     } finally {
-      if (mounted) setState(() => _isSearching = false);
+      if (mounted && seq == _searchSeq) setState(() => _isSearching = false);
     }
   }
 
@@ -118,16 +176,29 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _respond(FriendRequestItem item, bool accept) async {
-    await _friendshipRepo.respondToRequest(
-      friendshipId: item.friendshipId,
-      accept: accept,
-    );
+    if (_respondingIds.contains(item.friendshipId)) return;
+    setState(() => _respondingIds.add(item.friendshipId));
+    try {
+      await _friendshipRepo.respondToRequest(
+        friendshipId: item.friendshipId,
+        accept: accept,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() => _respondingIds.remove(item.friendshipId));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not update request. Try again.')),
+        );
+      }
+      return;
+    }
     if (!mounted) return;
-    setState(
-      () => _incomingRequests.removeWhere(
+    setState(() {
+      _respondingIds.remove(item.friendshipId);
+      _incomingRequests.removeWhere(
         (r) => r.friendshipId == item.friendshipId,
-      ),
-    );
+      );
+    });
     if (accept) {
       widget.onFriendAdded(
         ChatFriend(
@@ -141,7 +212,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
           unreadCount: 1,
         ),
       );
-      Navigator.of(context).pop();
+      if (!widget.isEmbedded && Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
     }
   }
 
@@ -152,7 +225,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: _isCupertino
+        automaticallyImplyLeading: !widget.isEmbedded,
+        leading: !widget.isEmbedded && _isCupertino
             ? IconButton(
                 onPressed: () => Navigator.of(context).maybePop(),
                 icon: const Icon(CupertinoIcons.chevron_back, size: 22),
@@ -166,7 +240,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
           TextField(
             controller: _searchController,
             autofocus: false,
-            onChanged: _runSearch,
+            onChanged: _onSearchChanged,
             decoration: InputDecoration(
               hintText: 'Name, email, or invite code',
               prefixIcon: Icon(
@@ -232,7 +306,19 @@ class _ConnectScreenState extends State<ConnectScreen> {
           const Divider(height: 20),
 
           if (SupabaseService.isReady) ...[
-            if (!_isSearching && hasQuery && _searchResults.isEmpty)
+            if (_searchError != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Text(
+                  _searchError!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: TalkuColors.coralRed,
+                  ),
+                ),
+              )
+            else if (!_isSearching && hasQuery && _searchResults.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 24),
                 child: Text(
@@ -334,7 +420,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
                       ),
                     ),
                     TextButton(
-                      onPressed: () => _respond(req, false),
+                      onPressed: _respondingIds.contains(req.friendshipId)
+                          ? null
+                          : () => _respond(req, false),
                       style: TextButton.styleFrom(
                         foregroundColor: surface.mutedText,
                       ),
@@ -344,7 +432,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
                     SizedBox(
                       height: 34,
                       child: FilledButton(
-                        onPressed: () => _respond(req, true),
+                        onPressed: _respondingIds.contains(req.friendshipId)
+                            ? null
+                            : () => _respond(req, true),
                         style: FilledButton.styleFrom(
                           minimumSize: const Size(76, 34),
                           padding: const EdgeInsets.symmetric(horizontal: 14),

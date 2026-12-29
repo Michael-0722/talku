@@ -415,32 +415,33 @@ class _LoginScreenState extends State<LoginScreen> {
                               _isCreateAccount ? 'Create Account' : 'Sign In',
                             ),
                     ),
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          _isCreateAccount
-                              ? 'Already have an account?'
-                              : 'Don\'t have an account?',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: surface.mutedText,
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () => _toggleMode(!_isCreateAccount),
-                          child: Text(
-                            _isCreateAccount ? 'Sign In' : 'Create Account',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                              color: surface.accentText,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+          const SizedBox(height: 16),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                _isCreateAccount
+                    ? 'Already have an account?'
+                    : 'Don\'t have an account?',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: surface.mutedText,
+                ),
+              ),
+              TextButton(
+                onPressed: () => _toggleMode(!_isCreateAccount),
+                child: Text(
+                  _isCreateAccount ? 'Sign In' : 'Create Account',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: surface.accentText,
+                  ),
+                ),
+              ),
+            ],
+          ),
                     ],
                   ),
                 );

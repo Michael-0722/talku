@@ -26,7 +26,7 @@ class PresenceService {
     _isActiveStatusEnabled = showActive;
     if (!SupabaseService.isReady || myId == null) return;
 
-    _presenceChannel?.unsubscribe();
+    unawaited(SupabaseService.removeChannel(_presenceChannel));
     _isSubscribed = false;
     final channel = SupabaseService.client.channel(
       'room:presence',
@@ -83,7 +83,7 @@ class PresenceService {
     final myId = _myId;
     if (!SupabaseService.isReady || myId == null) return;
 
-    _typingChannel?.unsubscribe();
+    unawaited(SupabaseService.removeChannel(_typingChannel));
     final channel = SupabaseService.client
         .channel('room:typing:${ChatRepository.pairKey(myId, partnerId)}')
         .onBroadcast(
@@ -123,16 +123,19 @@ class PresenceService {
 
   Future<void> leaveTyping() async {
     _typingClearTimer?.cancel();
-    await _typingChannel?.unsubscribe();
+    final channel = _typingChannel;
     _typingChannel = null;
+    await SupabaseService.removeChannel(channel);
   }
 
   Future<void> dispose() async {
     _typingClearTimer?.cancel();
-    await _typingChannel?.unsubscribe();
-    await _presenceChannel?.unsubscribe();
+    final typing = _typingChannel;
+    final presence = _presenceChannel;
     _typingChannel = null;
     _presenceChannel = null;
     _isSubscribed = false;
+    await SupabaseService.removeChannel(typing);
+    await SupabaseService.removeChannel(presence);
   }
 }

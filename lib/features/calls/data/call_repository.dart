@@ -1,4 +1,5 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:talku/core/utils/net_guard.dart';
 import 'package:talku/services/push_callkit_service.dart';
 import 'package:talku/services/supabase_service.dart';
 
@@ -24,7 +25,8 @@ class CallRepository {
           'status': 'ringing',
         })
         .select('id')
-        .single();
+        .single()
+        .timeout(NetGuard.writeTimeout);
 
     return row['id'] as String;
   }
@@ -40,10 +42,15 @@ class CallRepository {
       payload['ended_at'] = DateTime.now().toUtc().toIso8601String();
     }
 
-    await SupabaseService.client
-        .from('calls')
-        .update(payload)
-        .eq('id', callId);
+    try {
+      await SupabaseService.client
+          .from('calls')
+          .update(payload)
+          .eq('id', callId)
+          .timeout(NetGuard.hangupTimeout);
+    } catch (e) {
+      NetGuard.logOp('calls.updateStatus', id: callId, state: status, error: e);
+    }
   }
 
   /// Fetches call history between the current user and [partnerId].
@@ -62,7 +69,8 @@ class CallRepository {
           'and(caller_id.eq.$partnerId,callee_id.eq.$myId)',
         )
         .order('started_at', ascending: false)
-        .limit(limit);
+        .limit(limit)
+        .timeout(NetGuard.readTimeout);
 
     return List<Map<String, dynamic>>.from(rows.reversed);
   }
@@ -98,18 +106,26 @@ class CallRepository {
   }
 
   /// Watches status updates for a specific call (e.g. callee declining or hanging up).
+  /// Pass a distinct [subscriberTag] when multiple widgets listen to the same call
+  /// so disposing one does not unsubscribe the other.
   RealtimeChannel? subscribeCallStatus({
     required String callId,
     required void Function(String status) onStatusChanged,
+    String subscriberTag = 'default',
   }) {
     if (!SupabaseService.isReady) return null;
 
     return SupabaseService.client
-        .channel('call-status:$callId')
+        .channel('call-status:$callId:$subscriberTag')
         .onPostgresChanges(
           event: PostgresChangeEvent.update,
           schema: 'public',
           table: 'calls',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: callId,
+          ),
           callback: (payload) {
             final row = payload.newRecord;
             if (row['id'] != callId) return;

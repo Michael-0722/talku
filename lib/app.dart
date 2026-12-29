@@ -53,9 +53,9 @@ class _TalkuAppState extends State<TalkuApp> {
           _registerPushListeners(user.id);
         } else {
           _listeningUserId = null;
-          _incomingCallsChannel?.unsubscribe();
+          unawaited(SupabaseService.removeChannel(_incomingCallsChannel));
           _incomingCallsChannel = null;
-          _webMessagesChannel?.unsubscribe();
+          unawaited(SupabaseService.removeChannel(_webMessagesChannel));
           _webMessagesChannel = null;
         }
       });
@@ -68,12 +68,12 @@ class _TalkuAppState extends State<TalkuApp> {
 
     unawaited(WebNotificationService.requestPermission());
 
-    _incomingCallsChannel?.unsubscribe();
+    unawaited(SupabaseService.removeChannel(_incomingCallsChannel));
     _incomingCallsChannel = _callRepo.subscribeIncomingCalls(
       onIncomingCall: _showInAppIncomingCall,
     );
 
-    _webMessagesChannel?.unsubscribe();
+    unawaited(SupabaseService.removeChannel(_webMessagesChannel));
     _webMessagesChannel = SupabaseService.client
         .channel('web-msg-notify:$userId')
         .onPostgresChanges(
@@ -186,22 +186,27 @@ class _TalkuAppState extends State<TalkuApp> {
   @override
   void dispose() {
     _authSub?.cancel();
-    _incomingCallsChannel?.unsubscribe();
-    _webMessagesChannel?.unsubscribe();
+    unawaited(SupabaseService.removeChannel(_incomingCallsChannel));
+    unawaited(SupabaseService.removeChannel(_webMessagesChannel));
+    _incomingCallsChannel = null;
+    _webMessagesChannel = null;
     PushCallkitService.dispose();
     super.dispose();
   }
 
   Future<void> _signOut() async {
     _listeningUserId = null;
-    await _incomingCallsChannel?.unsubscribe();
-    _incomingCallsChannel = null;
-    await _webMessagesChannel?.unsubscribe();
-    _webMessagesChannel = null;
-    await PushCallkitService.endAllCalls();
-    ChatRepository.clearCache();
-    await _authRepo.signOut();
-    if (mounted) setState(() => _signedInUserName = null);
+    try {
+      await SupabaseService.removeChannel(_incomingCallsChannel);
+      _incomingCallsChannel = null;
+      await SupabaseService.removeChannel(_webMessagesChannel);
+      _webMessagesChannel = null;
+      await PushCallkitService.endAllCalls();
+      ChatRepository.clearCache();
+      await _authRepo.signOut();
+    } finally {
+      if (mounted) setState(() => _signedInUserName = null);
+    }
   }
 
   @override

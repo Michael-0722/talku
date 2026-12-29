@@ -29,6 +29,10 @@ migrate_working_dir/
 supabase/.temp/
 supabase/.branches/
 
+# Web deployment CLI state
+.vercel/
+.netlify/
+
 # Local AI/agent tool configs
 .agent/
 .agents/

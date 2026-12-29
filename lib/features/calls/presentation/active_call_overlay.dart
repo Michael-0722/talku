@@ -181,11 +181,12 @@ class _ActiveCallHostState extends State<ActiveCallHost>
     return LayoutBuilder(
       builder: (context, constraints) {
         final padding = MediaQuery.viewPaddingOf(context);
+        final isDesktop = constraints.maxWidth >= 768;
         final isVideoCard = _controller.isVideoEnabled &&
             _controller.remoteHasVideo &&
             _controller.remoteRenderer != null;
-        final cardWidth = isVideoCard ? 112.0 : 212.0;
-        final cardHeight = isVideoCard ? 156.0 : 58.0;
+        final cardWidth = isVideoCard ? (isDesktop ? 216.0 : 112.0) : 212.0;
+        final cardHeight = isVideoCard ? (isDesktop ? 128.0 : 156.0) : 58.0;
 
         final minX = 8.0;
         final maxX = (constraints.maxWidth - cardWidth - 8.0)
@@ -212,7 +213,7 @@ class _ActiveCallHostState extends State<ActiveCallHost>
                   ignoring: isMinimized,
                   child: Offstage(
                     offstage: isMinimized,
-                    child: _StaticOverlay(
+                    child: Overlay.wrap(
                       child: Material(
                         color: TalkuColors.darkCanvas,
                         child: CallScreen(
@@ -272,6 +273,8 @@ class _ActiveCallHostState extends State<ActiveCallHost>
                     color: Colors.transparent,
                     child: isVideoCard
                         ? _FloatingVideoCard(
+                            width: cardWidth,
+                            height: cardHeight,
                             partnerName: session.partnerName,
                             duration: _controller.formattedDuration,
                             renderer: _controller.remoteRenderer!,
@@ -398,56 +401,18 @@ class _FloatingAudioPill extends StatelessWidget {
   }
 }
 
-class _StaticOverlay extends StatefulWidget {
-  const _StaticOverlay({required this.child});
-
-  final Widget child;
-
-  @override
-  State<_StaticOverlay> createState() => _StaticOverlayState();
-}
-
-class _StaticOverlayState extends State<_StaticOverlay> {
-  late final OverlayEntry _entry;
-
-  @override
-  void initState() {
-    super.initState();
-    _entry = OverlayEntry(
-      builder: (_) => widget.child,
-    );
-  }
-
-  @override
-  void didUpdateWidget(covariant _StaticOverlay oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.child != widget.child) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _entry.markNeedsBuild();
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _entry.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Overlay(initialEntries: [_entry]);
-  }
-}
-
 class _FloatingVideoCard extends StatelessWidget {
   const _FloatingVideoCard({
+    required this.width,
+    required this.height,
     required this.partnerName,
     required this.duration,
     required this.renderer,
     required this.onEnd,
   });
 
+  final double width;
+  final double height;
   final String partnerName;
   final String duration;
   final RTCVideoRenderer renderer;
@@ -456,8 +421,8 @@ class _FloatingVideoCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 112,
-      height: 156,
+      width: width,
+      height: height,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: TalkuColors.darkSurface,

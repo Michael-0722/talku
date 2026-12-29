@@ -45,7 +45,7 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final _textController = TextEditingController();
   final _scrollController = ScrollController();
   final _chatRepo = ChatRepository();
@@ -66,6 +66,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Duration _audioDuration = Duration.zero;
   bool _isRecording = false;
   bool _isRecordingPaused = false;
+  bool _webRecordingUsedAac = false;
   int _recordSeconds = 0;
   Timer? _recordTimer;
   Timer? _ampTimer;
@@ -76,6 +77,7 @@ class _ChatScreenState extends State<ChatScreen> {
   int _lastDraftLength = 0;
   bool _isLoading = false;
   bool _isUploadingMedia = false;
+  String? _loadError;
   Color _chatThemeColor = TalkuColors.deepEmerald;
   String _quickEmoji = '👍';
   bool _isMuted = false;
@@ -99,7 +101,15 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _messages = _isLive ? [] : List<ChatMessage>.from(_demoMessages);
+    if (widget.partnerId != null) {
+      final savedDraft = ChatRepository.getDraft(widget.partnerId!);
+      if (savedDraft.isNotEmpty) {
+        _textController.text = savedDraft;
+      }
+    }
+    _textController.addListener(_persistDraft);
 
     _playerSub = _audioPlayer.playerStateStream.listen((state) {
       if (state.processingState == ProcessingState.completed && mounted) {
@@ -197,27 +207,48 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {}
   }
 
-  Future<void> _initRealtimeChat() async {
-    final partnerId = widget.partnerId!;
+  void _persistDraft() {
+    final partnerId = widget.partnerId;
+    if (partnerId == null) return;
+    ChatRepository.setDraft(partnerId, _textController.text);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isLive) {
+      unawaited(_syncHistory(silent: true));
+    }
+  }
+
+  Future<void> _syncHistory({bool silent = false}) async {
+    final partnerId = widget.partnerId;
+    if (!_isLive || partnerId == null) return;
     final myId = SupabaseService.client.auth.currentUser?.id;
-    final cached = ChatRepository.getCachedMessages(partnerId);
-    if (cached != null && cached.isNotEmpty) {
-      // Stale-while-revalidate: render cached chat immediately with zero spinner.
+    if (!silent && _messages.isEmpty) {
       setState(() {
-        _messages = cached;
-        _isLoading = false;
+        _isLoading = true;
+        _loadError = null;
       });
-      _jumpToBottom();
-    } else {
-      setState(() => _isLoading = true);
     }
     try {
-      final history = await _chatRepo.fetchMessages(partnerId: partnerId);
-      final calls = await _callRepo.fetchCallHistory(partnerId: partnerId);
+      final results = await Future.wait<dynamic>([
+        _chatRepo.fetchMessages(partnerId: partnerId),
+        _callRepo.fetchCallHistory(partnerId: partnerId),
+      ]);
+      final history = results[0] as List<ChatMessage>;
+      final calls = results[1] as List<Map<String, dynamic>>;
       final callEvents =
           calls.map((row) => _mapCallRowToMessage(row, myId)).toList();
 
-      final combined = [...history, ...callEvents]
+      // Preserve any local unsent/failed optimistic messages not yet on server.
+      final serverIds = history.map((m) => m.id).toSet();
+      final pendingLocal = _messages.where(
+        (m) =>
+            m.deliveryStatus != MessageDeliveryStatus.sent &&
+            !serverIds.contains(m.id),
+      );
+
+      final combined = [...history, ...pendingLocal, ...callEvents]
         ..sort((a, b) {
           final at = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
           final bt = b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
@@ -226,19 +257,52 @@ class _ChatScreenState extends State<ChatScreen> {
 
       ChatRepository.setCachedMessages(partnerId, combined);
       if (mounted) {
-        setState(() => _messages = combined);
-        _jumpToBottom();
+        setState(() {
+          _messages = combined;
+          _loadError = null;
+        });
+        if (!silent) _jumpToBottom();
       }
       await _chatRepo.markConversationRead(partnerId);
+    } catch (_) {
+      if (mounted && _messages.isEmpty) {
+        setState(() => _loadError = 'Could not load messages. Tap to retry.');
+      }
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted && !silent) setState(() => _isLoading = false);
     }
+  }
+
+  Future<void> _initRealtimeChat() async {
+    final partnerId = widget.partnerId!;
+    final cached = ChatRepository.getCachedMessages(partnerId);
+    if (cached != null && cached.isNotEmpty) {
+      // Stale-while-revalidate: render cached chat immediately with zero spinner.
+      setState(() {
+        _messages = cached;
+        _isLoading = false;
+      });
+      _jumpToBottom();
+    }
+    await _syncHistory(silent: cached != null && cached.isNotEmpty);
+
+    if (!mounted) return;
 
     _messagesChannel = _chatRepo.subscribeToConversation(
       partnerId: partnerId,
       onInsert: (msg) {
         if (!mounted) return;
-        if (_messages.any((m) => m.id == msg.id)) return;
+        final existingIdx = _messages.indexWhere((m) => m.id == msg.id);
+        if (existingIdx != -1) {
+          // Deterministically reconcile optimistic sending/failed item with server row.
+          setState(() {
+            _messages[existingIdx] = msg.copyWith(
+              deliveryStatus: MessageDeliveryStatus.sent,
+            );
+          });
+          ChatRepository.setCachedMessages(partnerId, _messages);
+          return;
+        }
         setState(() => _messages.add(msg));
         ChatRepository.setCachedMessages(partnerId, _messages);
         _scrollToBottom();
@@ -255,8 +319,19 @@ class _ChatScreenState extends State<ChatScreen> {
         setState(() {
           _messages[idx] = _messages[idx].copyWith(isRead: true);
         });
+        ChatRepository.setCachedMessages(partnerId, _messages);
         if (wasUnread) {
           unawaited(_soundService.playSeen());
+        }
+      },
+      onDelete: (messageId) {
+        if (!mounted) return;
+        final before = _messages.length;
+        setState(() {
+          _messages.removeWhere((m) => m.id == messageId);
+        });
+        if (_messages.length != before) {
+          ChatRepository.setCachedMessages(partnerId, _messages);
         }
       },
     );
@@ -315,11 +390,15 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _textController.removeListener(_persistDraft);
     _recordTimer?.cancel();
     _ampTimer?.cancel();
-    _messagesChannel?.unsubscribe();
-    _callsChannel?.unsubscribe();
-    _presenceService.leaveTyping();
+    unawaited(SupabaseService.removeChannel(_messagesChannel));
+    unawaited(SupabaseService.removeChannel(_callsChannel));
+    _messagesChannel = null;
+    _callsChannel = null;
+    unawaited(_presenceService.leaveTyping());
     _playerSub?.cancel();
     _positionSub?.cancel();
     _durationSub?.cancel();
@@ -408,11 +487,21 @@ class _ChatScreenState extends State<ChatScreen> {
 
     if (_isLive) {
       _presenceService.sendTyping(false);
-      await _chatRepo.sendTextMessage(
-        partnerId: widget.partnerId!,
-        content: text,
+      final partnerId = widget.partnerId!;
+      final optimistic = ChatMessage(
+        id: _chatRepo.newMessageId(),
+        isMe: true,
+        type: ChatMessageType.text,
+        text: text,
+        isRead: false,
+        timestamp: _nowLabel(),
+        createdAt: DateTime.now(),
+        deliveryStatus: MessageDeliveryStatus.sending,
       );
-      if (mounted) setState(() {});
+      setState(() => _messages.add(optimistic));
+      ChatRepository.setCachedMessages(partnerId, _messages);
+      _scrollToBottom();
+      await _deliverTextMessage(optimistic);
       return;
     }
 
@@ -429,6 +518,52 @@ class _ChatScreenState extends State<ChatScreen> {
       );
     });
     _scrollToBottom();
+  }
+
+  Future<void> _deliverTextMessage(ChatMessage optimistic) async {
+    final partnerId = widget.partnerId;
+    if (partnerId == null) return;
+    try {
+      await _chatRepo.sendTextMessage(
+        partnerId: partnerId,
+        content: optimistic.text,
+        messageId: optimistic.id,
+      );
+      if (!mounted) return;
+      final idx = _messages.indexWhere((m) => m.id == optimistic.id);
+      if (idx != -1 &&
+          _messages[idx].deliveryStatus != MessageDeliveryStatus.sent) {
+        setState(() {
+          _messages[idx] = _messages[idx].copyWith(
+            deliveryStatus: MessageDeliveryStatus.sent,
+          );
+        });
+        ChatRepository.setCachedMessages(partnerId, _messages);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      final idx = _messages.indexWhere((m) => m.id == optimistic.id);
+      if (idx != -1) {
+        setState(() {
+          _messages[idx] = _messages[idx].copyWith(
+            deliveryStatus: MessageDeliveryStatus.failed,
+          );
+        });
+        ChatRepository.setCachedMessages(partnerId, _messages);
+      }
+    }
+  }
+
+  Future<void> _retryFailedMessage(ChatMessage msg) async {
+    if (msg.deliveryStatus != MessageDeliveryStatus.failed) return;
+    final idx = _messages.indexWhere((m) => m.id == msg.id);
+    if (idx == -1) return;
+    setState(() {
+      _messages[idx] = _messages[idx].copyWith(
+        deliveryStatus: MessageDeliveryStatus.sending,
+      );
+    });
+    await _deliverTextMessage(_messages[idx]);
   }
 
   Future<void> _sendText() async {
@@ -452,6 +587,9 @@ class _ChatScreenState extends State<ChatScreen> {
       _selectedMessage = null;
       _messages.removeWhere((m) => m.id == msg.id);
     });
+    if (_isLive && widget.partnerId != null) {
+      ChatRepository.setCachedMessages(widget.partnerId!, _messages);
+    }
     if (_isLive && msg.isMe && msg.type != ChatMessageType.callEvent) {
       try {
         await _chatRepo.deleteMessage(msg.id);
@@ -580,12 +718,13 @@ class _ChatScreenState extends State<ChatScreen> {
       setState(() => _isUploadingMedia = true);
       try {
         final bytes = await XFile(path).readAsBytes();
+        final useWebm = kIsWeb && !_webRecordingUsedAac;
         await _chatRepo.sendMediaMessage(
           partnerId: widget.partnerId!,
           bytes: bytes,
           mediaType: 'audio',
-          extension: kIsWeb ? 'webm' : 'm4a',
-          contentType: kIsWeb ? 'audio/webm' : 'audio/mp4',
+          extension: useWebm ? 'webm' : 'm4a',
+          contentType: useWebm ? 'audio/webm' : 'audio/mp4',
           content: encodedMeta,
         );
       } catch (e) {
@@ -598,37 +737,55 @@ class _ChatScreenState extends State<ChatScreen> {
         if (mounted) setState(() => _isUploadingMedia = false);
       }
     } else {
-      final hasPermission = await _audioRecorder.hasPermission();
-      if (!hasPermission) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Microphone permission is required.')),
-        );
-        return;
-      }
-      if (kIsWeb) {
-        await _audioRecorder.start(
-          const RecordConfig(encoder: AudioEncoder.opus),
-          path: '',
-        );
-      } else {
-        final dir = await getTemporaryDirectory();
-        final outPath =
-            '${dir.path}/talku_voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
-        await _audioRecorder.start(
-          const RecordConfig(encoder: AudioEncoder.aacLc),
-          path: outPath,
-        );
-      }
-      if (mounted) {
-        setState(() {
-          _isRecording = true;
-          _isRecordingPaused = false;
-          _recordSeconds = 0;
-          _liveAmplitudes = List<double>.filled(18, 0.25);
-          _recordedPeaks.clear();
-        });
-        _startRecordingTimers();
+      try {
+        final hasPermission = await _audioRecorder.hasPermission();
+        if (!hasPermission) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Microphone permission is required.')),
+          );
+          return;
+        }
+        if (kIsWeb) {
+          // Safari/iOS WebKit may not support opus/webm; fall back to AAC/mp4.
+          _webRecordingUsedAac = false;
+          try {
+            await _audioRecorder.start(
+              const RecordConfig(encoder: AudioEncoder.opus),
+              path: '',
+            );
+          } catch (_) {
+            _webRecordingUsedAac = true;
+            await _audioRecorder.start(
+              const RecordConfig(encoder: AudioEncoder.aacLc),
+              path: '',
+            );
+          }
+        } else {
+          final dir = await getTemporaryDirectory();
+          final outPath =
+              '${dir.path}/talku_voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+          await _audioRecorder.start(
+            const RecordConfig(encoder: AudioEncoder.aacLc),
+            path: outPath,
+          );
+        }
+        if (mounted) {
+          setState(() {
+            _isRecording = true;
+            _isRecordingPaused = false;
+            _recordSeconds = 0;
+            _liveAmplitudes = List<double>.filled(18, 0.25);
+            _recordedPeaks.clear();
+          });
+          _startRecordingTimers();
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not start voice recording: $e')),
+          );
+        }
       }
     }
   }
@@ -672,6 +829,12 @@ class _ChatScreenState extends State<ChatScreen> {
         extension: ext,
         contentType: contentType,
       );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to send photo: $e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isUploadingMedia = false);
     }
@@ -916,13 +1079,31 @@ class _ChatScreenState extends State<ChatScreen> {
                   )
                 : _messages.isEmpty
                     ? Center(
-                        child: Text(
-                          'No messages yet',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: surface.mutedText,
-                          ),
-                        ),
+                        child: _loadError != null
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    _loadError!,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      color: surface.mutedText,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  TextButton(
+                                    onPressed: () => _syncHistory(),
+                                    child: const Text('Retry'),
+                                  ),
+                                ],
+                              )
+                            : Text(
+                                'No messages yet',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  color: surface.mutedText,
+                                ),
+                              ),
                       )
                     : GestureDetector(
                         behavior: HitTestBehavior.translucent,
@@ -1047,6 +1228,11 @@ class _ChatScreenState extends State<ChatScreen> {
                                     isPlaying: isPlayingThis,
                                     audioProgress: progress,
                                     reactionEmoji: _reactions[msg.id],
+                                    onRetry:
+                                        msg.deliveryStatus ==
+                                                MessageDeliveryStatus.failed
+                                            ? () => _retryFailedMessage(msg)
+                                            : null,
                                     onToggleAudio: () =>
                                         _toggleAudioPlayback(msg),
                                     onSeekAudio: (f) => _seekAudio(msg, f),
@@ -1391,6 +1577,7 @@ class _MessageTile extends StatelessWidget {
     required this.onToggleAudio,
     required this.onSeekAudio,
     required this.onOpenImage,
+    this.onRetry,
     this.reactionEmoji,
   });
 
@@ -1403,6 +1590,7 @@ class _MessageTile extends StatelessWidget {
   final VoidCallback onToggleAudio;
   final void Function(double fraction) onSeekAudio;
   final VoidCallback onOpenImage;
+  final VoidCallback? onRetry;
   final String? reactionEmoji;
 
   (String?, String) _splitReply(String raw) {
@@ -1429,18 +1617,21 @@ class _MessageTile extends StatelessWidget {
 
       return Center(
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 10),
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(icon, size: 14, color: color),
               const SizedBox(width: 6),
-              Text(
-                message.text,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w400,
-                  color: color,
+              Flexible(
+                child: Text(
+                  message.text,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w400,
+                    color: color,
+                  ),
                 ),
               ),
             ],
@@ -1690,7 +1881,33 @@ class _MessageTile extends StatelessWidget {
                 ],
               ),
               if (reactionEmoji != null) const SizedBox(height: 11),
-              if (showFooter && message.timestamp.isNotEmpty)
+              if (message.deliveryStatus == MessageDeliveryStatus.failed)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
+                  child: GestureDetector(
+                    onTap: onRetry,
+                    child: const Text(
+                      "Couldn't send · Tap to retry",
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: TalkuColors.coralRed,
+                      ),
+                    ),
+                  ),
+                )
+              else if (message.deliveryStatus == MessageDeliveryStatus.sending)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
+                  child: Text(
+                    'Sending...',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: surface.mutedText,
+                    ),
+                  ),
+                )
+              else if (showFooter && message.timestamp.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
                   child: Text(

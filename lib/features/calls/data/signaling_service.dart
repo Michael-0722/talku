@@ -79,7 +79,8 @@ class SignalingService {
   }
 
   Future<void> leave() async {
-    await _channel?.unsubscribe();
+    final channel = _channel;
     _channel = null;
+    await SupabaseService.removeChannel(channel);
   }
 }

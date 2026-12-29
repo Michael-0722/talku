@@ -23,6 +23,7 @@ class ProfileScreen extends StatefulWidget {
     this.initialActiveStatus = true,
     this.onAvatarChanged,
     this.onActiveStatusChanged,
+    this.isEmbedded = false,
   });
 
   final String initialName;
@@ -33,6 +34,7 @@ class ProfileScreen extends StatefulWidget {
   final void Function(String? avatarUrl)? onAvatarChanged;
   final void Function(bool enabled)? onActiveStatusChanged;
   final VoidCallback onSignOut;
+  final bool isEmbedded;
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -267,7 +269,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: _isCupertino
+        automaticallyImplyLeading: !widget.isEmbedded,
+        leading: !widget.isEmbedded && _isCupertino
             ? IconButton(
                 onPressed: () => Navigator.of(context).maybePop(),
                 icon: const Icon(CupertinoIcons.chevron_back, size: 22),
@@ -481,7 +484,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: [
               ListTile(
                 onTap: () {
-                  Navigator.of(context).pop();
+                  if (!widget.isEmbedded && Navigator.of(context).canPop()) {
+                    Navigator.of(context).pop();
+                  }
                   widget.onSignOut();
                 },
                 leading: const Icon(
@@ -570,11 +575,10 @@ class _SettingsGroup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: surface.subtleSurface,
-        borderRadius: BorderRadius.circular(14),
-      ),
+    return Material(
+      color: surface.subtleSurface,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
           for (var i = 0; i < children.length; i++) ...[

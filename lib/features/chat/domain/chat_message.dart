@@ -2,6 +2,8 @@ import 'package:intl/intl.dart';
 
 enum ChatMessageType { text, image, audio, callEvent }
 
+enum MessageDeliveryStatus { sent, sending, failed }
+
 /// Message model supporting both Supabase `public.messages` rows and local demo items.
 class ChatMessage {
   const ChatMessage({
@@ -15,6 +17,7 @@ class ChatMessage {
     this.mediaPath,
     this.signedMediaUrl,
     this.createdAt,
+    this.deliveryStatus = MessageDeliveryStatus.sent,
   });
 
   final String id;
@@ -27,22 +30,27 @@ class ChatMessage {
   final String? mediaPath;
   final String? signedMediaUrl;
   final DateTime? createdAt;
+  final MessageDeliveryStatus deliveryStatus;
 
   ChatMessage copyWith({
     bool? isRead,
     String? signedMediaUrl,
+    MessageDeliveryStatus? deliveryStatus,
+    String? timestamp,
+    DateTime? createdAt,
   }) {
     return ChatMessage(
       id: id,
       isMe: isMe,
       type: type,
-      timestamp: timestamp,
+      timestamp: timestamp ?? this.timestamp,
       text: text,
       durationLabel: durationLabel,
       isRead: isRead ?? this.isRead,
       mediaPath: mediaPath,
       signedMediaUrl: signedMediaUrl ?? this.signedMediaUrl,
-      createdAt: createdAt,
+      createdAt: createdAt ?? this.createdAt,
+      deliveryStatus: deliveryStatus ?? this.deliveryStatus,
     );
   }
 

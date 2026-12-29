@@ -127,6 +127,10 @@ create table if not exists public.messages (
 create index if not exists messages_conversation_idx
   on public.messages (least(sender_id, receiver_id), greatest(sender_id, receiver_id), created_at desc);
 
+create index if not exists messages_unread_receiver_idx
+  on public.messages (receiver_id, created_at desc)
+  where read_at is null;
+
 alter table public.messages enable row level security;
 
 create policy "Users can read their own messages"
@@ -158,6 +162,13 @@ create table if not exists public.calls (
   started_at timestamptz not null default now(),
   ended_at timestamptz
 );
+
+create index if not exists calls_participants_idx
+  on public.calls (least(caller_id, callee_id), greatest(caller_id, callee_id), started_at desc);
+
+create index if not exists calls_callee_ringing_idx
+  on public.calls (callee_id, started_at desc)
+  where status = 'ringing';
 
 alter table public.calls enable row level security;
 

@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:talku/core/utils/net_guard.dart';
 import 'package:talku/features/chat/data/chat_repository.dart';
 import 'package:talku/features/profile/domain/user_profile.dart';
 import 'package:talku/services/supabase_service.dart';
@@ -17,7 +18,8 @@ class ProfileRepository {
         .from('profiles')
         .select()
         .eq('id', userId)
-        .maybeSingle();
+        .maybeSingle()
+        .timeout(NetGuard.readTimeout);
 
     if (data == null) return null;
     final profile = UserProfile.fromJson(data);
@@ -43,7 +45,8 @@ class ProfileRepository {
     try {
       return await SupabaseService.client.storage
           .from(ChatRepository.mediaBucket)
-          .createSignedUrl(raw, _signedAvatarTtlSeconds);
+          .createSignedUrl(raw, _signedAvatarTtlSeconds)
+          .timeout(NetGuard.readTimeout);
     } catch (_) {
       return null;
     }
@@ -64,7 +67,8 @@ class ProfileRepository {
           'bio': bio,
           'updated_at': DateTime.now().toUtc().toIso8601String(),
         })
-        .eq('id', userId);
+        .eq('id', userId)
+        .timeout(NetGuard.writeTimeout);
   }
 
   /// Uploads a profile picture to `chat-media/$userId/avatar.$extension`,
@@ -85,7 +89,8 @@ class ProfileRepository {
           storagePath,
           bytes,
           fileOptions: FileOptions(contentType: contentType, upsert: true),
-        );
+        )
+        .timeout(NetGuard.uploadTimeout);
 
     await SupabaseService.client
         .from('profiles')
@@ -93,7 +98,8 @@ class ProfileRepository {
           'avatar_url': storagePath,
           'updated_at': DateTime.now().toUtc().toIso8601String(),
         })
-        .eq('id', userId);
+        .eq('id', userId)
+        .timeout(NetGuard.writeTimeout);
 
     return resolveAvatarUrl(storagePath);
   }

@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:talku/core/utils/net_guard.dart';
+import 'package:talku/features/chat/domain/chat_friend.dart';
 import 'package:talku/features/chat/domain/chat_message.dart';
 import 'package:talku/services/supabase_service.dart';
 import 'package:uuid/uuid.dart';
@@ -28,6 +30,9 @@ class ChatRepository {
   static final Map<String, List<ChatMessage>> _conversationCache = {};
   static final Map<String, ({String url, DateTime expiresAt})> _signedUrlCache =
       {};
+  static final Map<String, Future<String?>> _inFlightSignedUrls = {};
+  static final Map<String, String> _draftCache = {};
+  static List<ChatFriend>? _inboxCache;
   final _uuid = const Uuid();
 
   /// Returns cached combined messages/call-events for instant frame-1 rendering.
@@ -41,11 +46,40 @@ class ChatRepository {
     _conversationCache[partnerId] = List<ChatMessage>.from(items);
   }
 
-  /// Clears in-memory conversation and signed-URL caches (called on sign-out).
+  /// Returns cached inbox threads for instant stale-while-revalidate display.
+  static List<ChatFriend>? getCachedInbox() {
+    final items = _inboxCache;
+    return items != null ? List<ChatFriend>.from(items) : null;
+  }
+
+  /// Updates the cached inbox threads.
+  static void setCachedInbox(List<ChatFriend> items) {
+    _inboxCache = List<ChatFriend>.from(items);
+  }
+
+  /// Reads an unsent message draft for [partnerId].
+  static String getDraft(String partnerId) => _draftCache[partnerId] ?? '';
+
+  /// Saves or clears an unsent message draft for [partnerId].
+  static void setDraft(String partnerId, String text) {
+    if (text.isEmpty) {
+      _draftCache.remove(partnerId);
+    } else {
+      _draftCache[partnerId] = text;
+    }
+  }
+
+  /// Clears in-memory conversation, inbox, draft, and signed-URL caches (called on sign-out).
   static void clearCache() {
     _conversationCache.clear();
     _signedUrlCache.clear();
+    _inFlightSignedUrls.clear();
+    _draftCache.clear();
+    _inboxCache = null;
   }
+
+  /// Generates a client-side UUID for idempotent message sends and retries.
+  String newMessageId() => _uuid.v4();
 
   String? get _myId =>
       SupabaseService.isReady ? SupabaseService.client.auth.currentUser?.id : null;
@@ -72,22 +106,33 @@ class ChatRepository {
     final myId = _myId;
     if (!SupabaseService.isReady || myId == null) return {};
 
-    final rows = await SupabaseService.client
-        .from('messages')
-        .select('sender_id, receiver_id, content, media_type, read_at, created_at')
-        .or('sender_id.eq.$myId,receiver_id.eq.$myId')
-        .order('created_at', ascending: false)
-        .limit(200);
-
-    List<dynamic> callRows = const [];
-    try {
-      callRows = await SupabaseService.client
+    final results = await Future.wait<List<dynamic>>([
+      NetGuard.retryTransient(
+        () => SupabaseService.client
+            .from('messages')
+            .select(
+              'sender_id, receiver_id, content, media_type, read_at, created_at',
+            )
+            .or('sender_id.eq.$myId,receiver_id.eq.$myId')
+            .order('created_at', ascending: false)
+            .limit(200),
+        op: 'inbox.messages',
+        maxAttempts: 2,
+      ),
+      SupabaseService.client
           .from('calls')
-          .select('caller_id, callee_id, call_type, status, started_at, ended_at')
+          .select(
+            'caller_id, callee_id, call_type, status, started_at, ended_at',
+          )
           .or('caller_id.eq.$myId,callee_id.eq.$myId')
           .order('started_at', ascending: false)
-          .limit(100);
-    } catch (_) {}
+          .limit(100)
+          .timeout(NetGuard.readTimeout)
+          .then<List<dynamic>>((v) => v, onError: (_) => const <dynamic>[]),
+    ]);
+
+    final rows = results[0];
+    final callRows = results[1];
 
     final latestEvent = <String, ({DateTime time, String preview})>{};
     final unreadCounts = <String, int>{};
@@ -198,35 +243,48 @@ class ChatRepository {
     final myId = _myId;
     if (!SupabaseService.isReady || myId == null) return [];
 
-    final rows = await SupabaseService.client
-        .from('messages')
-        .select()
-        .or(
-          'and(sender_id.eq.$myId,receiver_id.eq.$partnerId),'
-          'and(sender_id.eq.$partnerId,receiver_id.eq.$myId)',
-        )
-        .order('created_at', ascending: false)
-        .limit(limit);
+    final rows = await NetGuard.retryTransient(
+      () => SupabaseService.client
+          .from('messages')
+          .select()
+          .or(
+            'and(sender_id.eq.$myId,receiver_id.eq.$partnerId),'
+            'and(sender_id.eq.$partnerId,receiver_id.eq.$myId)',
+          )
+          .order('created_at', ascending: false)
+          .limit(limit),
+      op: 'chat.fetchMessages',
+      maxAttempts: 2,
+    );
+
+    final ordered = rows.reversed.toList();
+    final signedUrls = await Future.wait(
+      ordered.map((row) {
+        final path = row['media_url'] as String?;
+        if (path == null || path.isEmpty) return Future<String?>.value(null);
+        return getSignedMediaUrl(path);
+      }),
+    );
 
     final messages = <ChatMessage>[];
-    for (final row in rows.reversed) {
-      final path = row['media_url'] as String?;
-      String? signedUrl;
-      if (path != null && path.isNotEmpty) {
-        signedUrl = await getSignedMediaUrl(path);
-      }
+    for (var i = 0; i < ordered.length; i++) {
       messages.add(
-        ChatMessage.fromJson(row, myUserId: myId, signedMediaUrl: signedUrl),
+        ChatMessage.fromJson(
+          ordered[i],
+          myUserId: myId,
+          signedMediaUrl: signedUrls[i],
+        ),
       );
     }
     return messages;
   }
 
-  /// Subscribes to new messages and read-receipt updates for this conversation.
+  /// Subscribes to new messages, read receipts, and unsent deletions for this conversation.
   RealtimeChannel subscribeToConversation({
     required String partnerId,
     required void Function(ChatMessage message) onInsert,
     required void Function(String messageId) onRead,
+    void Function(String messageId)? onDelete,
   }) {
     final myId = _myId!;
     final channel = SupabaseService.client
@@ -271,25 +329,54 @@ class ChatRepository {
             }
           },
         )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'messages',
+          callback: (payload) {
+            final id = payload.oldRecord['id'] as String?;
+            if (id != null && id.isNotEmpty) {
+              onDelete?.call(id);
+            }
+          },
+        )
         .subscribe();
 
     return channel;
   }
 
-  /// Sends a text message to [partnerId].
+  /// Sends an idempotent text message to [partnerId].
+  /// Passing [messageId] guarantees retries after transient timeouts never
+  /// create duplicate messages (`23505` duplicate key is treated as success).
   Future<void> sendTextMessage({
     required String partnerId,
     required String content,
+    String? messageId,
   }) async {
     final myId = _myId;
     if (!SupabaseService.isReady || myId == null) return;
+    final id = messageId ?? _uuid.v4();
 
-    await SupabaseService.client.from('messages').insert({
-      'sender_id': myId,
-      'receiver_id': partnerId,
-      'content': content.trim(),
-      'media_type': 'text',
-    });
+    await NetGuard.retryTransient(
+      () async {
+        try {
+          await SupabaseService.client.from('messages').insert({
+            'id': id,
+            'sender_id': myId,
+            'receiver_id': partnerId,
+            'content': content.trim(),
+            'media_type': 'text',
+          });
+        } catch (e) {
+          if (NetGuard.isDuplicateKey(e)) return;
+          rethrow;
+        }
+      },
+      op: 'chat.sendText',
+      timeout: NetGuard.writeTimeout,
+      maxAttempts: 2,
+      correlationId: id,
+    );
   }
 
   /// Uploads raw media bytes (image or audio) to private `chat-media` storage
@@ -301,24 +388,43 @@ class ChatRepository {
     String extension = 'jpg',
     String contentType = 'image/jpeg',
     String content = '',
+    String? messageId,
   }) async {
     final myId = _myId;
     if (!SupabaseService.isReady || myId == null) return;
 
-    final storagePath = '$myId/${_uuid.v4()}.$extension';
-    await SupabaseService.client.storage.from(mediaBucket).uploadBinary(
+    final id = messageId ?? _uuid.v4();
+    final storagePath = '$myId/$id.$extension';
+    await SupabaseService.client.storage
+        .from(mediaBucket)
+        .uploadBinary(
           storagePath,
           bytes,
-          fileOptions: FileOptions(contentType: contentType),
-        );
+          fileOptions: FileOptions(contentType: contentType, upsert: true),
+        )
+        .timeout(NetGuard.uploadTimeout);
 
-    await SupabaseService.client.from('messages').insert({
-      'sender_id': myId,
-      'receiver_id': partnerId,
-      'content': content,
-      'media_url': storagePath,
-      'media_type': mediaType,
-    });
+    await NetGuard.retryTransient(
+      () async {
+        try {
+          await SupabaseService.client.from('messages').insert({
+            'id': id,
+            'sender_id': myId,
+            'receiver_id': partnerId,
+            'content': content,
+            'media_url': storagePath,
+            'media_type': mediaType,
+          });
+        } catch (e) {
+          if (NetGuard.isDuplicateKey(e)) return;
+          rethrow;
+        }
+      },
+      op: 'chat.sendMedia',
+      timeout: NetGuard.writeTimeout,
+      maxAttempts: 2,
+      correlationId: id,
+    );
   }
 
   /// Marks all unread messages received from [partnerId] as read.
@@ -326,12 +432,17 @@ class ChatRepository {
     final myId = _myId;
     if (!SupabaseService.isReady || myId == null) return;
 
-    await SupabaseService.client
-        .from('messages')
-        .update({'read_at': DateTime.now().toUtc().toIso8601String()})
-        .eq('sender_id', partnerId)
-        .eq('receiver_id', myId)
-        .isFilter('read_at', null);
+    try {
+      await SupabaseService.client
+          .from('messages')
+          .update({'read_at': DateTime.now().toUtc().toIso8601String()})
+          .eq('sender_id', partnerId)
+          .eq('receiver_id', myId)
+          .isFilter('read_at', null)
+          .timeout(NetGuard.writeTimeout);
+    } catch (e) {
+      NetGuard.logOp('chat.markRead', state: 'skipped', error: e);
+    }
   }
 
   /// Unsends / deletes a message sent by the current user.
@@ -343,27 +454,40 @@ class ChatRepository {
         .from('messages')
         .delete()
         .eq('id', messageId)
-        .eq('sender_id', myId);
+        .eq('sender_id', myId)
+        .timeout(NetGuard.writeTimeout);
   }
 
-  /// Generates or reuses a cached short-lived signed URL for private `chat-media`.
+  /// Generates or reuses a cached short-lived signed URL for private `chat-media`,
+  /// deduplicating concurrent in-flight signing requests for the same path.
   Future<String?> getSignedMediaUrl(String storagePath) async {
     if (!SupabaseService.isReady) return null;
     final cached = _signedUrlCache[storagePath];
     if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
       return cached.url;
     }
-    try {
-      final url = await SupabaseService.client.storage
-          .from(mediaBucket)
-          .createSignedUrl(storagePath, _signedUrlTtlSeconds);
-      _signedUrlCache[storagePath] = (
-        url: url,
-        expiresAt: DateTime.now().add(const Duration(minutes: 45)),
-      );
-      return url;
-    } catch (_) {
-      return null;
-    }
+    final inFlight = _inFlightSignedUrls[storagePath];
+    if (inFlight != null) return inFlight;
+
+    final future = () async {
+      try {
+        final url = await SupabaseService.client.storage
+            .from(mediaBucket)
+            .createSignedUrl(storagePath, _signedUrlTtlSeconds)
+            .timeout(NetGuard.readTimeout);
+        _signedUrlCache[storagePath] = (
+          url: url,
+          expiresAt: DateTime.now().add(const Duration(minutes: 45)),
+        );
+        return url;
+      } catch (e) {
+        NetGuard.logOp('chat.signUrl', state: 'failed', error: e);
+        return null;
+      } finally {
+        _inFlightSignedUrls.remove(storagePath);
+      }
+    }();
+    _inFlightSignedUrls[storagePath] = future;
+    return future;
   }
 }
