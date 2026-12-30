@@ -291,13 +291,6 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen>
   int get _totalUnreadCount =>
       _friends.fold<int>(0, (sum, f) => sum + f.unreadCount);
 
-  String get _greetingText {
-    final hour = DateTime.now().hour;
-    if (hour < 12) return 'Good morning! Hope your day starts well.';
-    if (hour < 18) return 'Good afternoon! Select a chat to continue.';
-    return 'Good evening! Hope it has been a pleasant day.';
-  }
-
   Future<void> _openChat(ChatFriend friend) async {
     final index = _friends.indexWhere((f) => f.id == friend.id);
     if (index != -1 && _friends[index].unreadCount > 0) {
@@ -994,87 +987,101 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Search + Add friend button
+                // Crisp desktop sidebar header
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
+                  padding: const EdgeInsets.fromLTRB(14, 14, 10, 6),
                   child: Row(
                     children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: 36,
-                          child: TextField(
-                            controller: _searchController,
-                            onChanged: (_) => setState(() {}),
-                            style: const TextStyle(fontSize: 13.5),
-                            decoration: InputDecoration(
-                              isDense: true,
-                              hintText: 'Search',
-                              hintStyle: TextStyle(
-                                color: surface.mutedText,
-                                fontSize: 13.5,
-                              ),
-                              filled: true,
-                              fillColor: surface.subtleSurface,
-                              prefixIconConstraints: const BoxConstraints(
-                                minWidth: 34,
-                                minHeight: 36,
-                              ),
-                              prefixIcon: Icon(
-                                Icons.search_rounded,
-                                size: 17,
-                                color: surface.mutedText,
-                              ),
-                              suffixIcon: _searchController.text.isNotEmpty
-                                  ? IconButton(
-                                      padding: EdgeInsets.zero,
-                                      onPressed: () {
-                                        _searchController.clear();
-                                        setState(() {});
-                                      },
-                                      icon: const Icon(
-                                        Icons.close_rounded,
-                                        size: 15,
-                                      ),
-                                    )
-                                  : null,
-                              contentPadding:
-                                  const EdgeInsets.symmetric(vertical: 8),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(10),
-                                borderSide: BorderSide.none,
-                              ),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(10),
-                                borderSide: BorderSide.none,
-                              ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(10),
-                                borderSide: BorderSide.none,
-                              ),
-                            ),
-                          ),
+                      Text(
+                        'Chats',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.35,
+                          color: scheme.onSurface,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      SizedBox(
-                        width: 36,
-                        height: 36,
-                        child: Material(
-                          color: surface.subtleSurface,
-                          borderRadius: BorderRadius.circular(10),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(10),
-                            onTap: () =>
-                                setState(() => _desktopTab = _DesktopTab.connect),
-                            child: Icon(
-                              Icons.add_rounded,
-                              size: 20,
-                              color: accent,
+                      const Spacer(),
+                      Tooltip(
+                        message: 'New connection',
+                        child: SizedBox(
+                          width: 32,
+                          height: 32,
+                          child: IconButton(
+                            padding: EdgeInsets.zero,
+                            onPressed: () => setState(
+                              () => _desktopTab = _DesktopTab.connect,
+                            ),
+                            icon: Icon(
+                              Icons.edit_square,
+                              size: 18,
+                              color: surface.mutedText,
                             ),
                           ),
                         ),
                       ),
                     ],
+                  ),
+                ),
+
+                // Search input
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                  child: SizedBox(
+                    height: 34,
+                    child: TextField(
+                      controller: _searchController,
+                      onChanged: (_) => setState(() {}),
+                      style: const TextStyle(fontSize: 13.5),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: 'Search chats',
+                        hintStyle: TextStyle(
+                          color: surface.mutedText,
+                          fontSize: 13.5,
+                        ),
+                        filled: true,
+                        fillColor: surface.subtleSurface,
+                        prefixIconConstraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 34,
+                        ),
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          size: 16,
+                          color: surface.mutedText,
+                        ),
+                        suffixIcon: _searchController.text.isNotEmpty
+                            ? IconButton(
+                                padding: EdgeInsets.zero,
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() {});
+                                },
+                                icon: const Icon(
+                                  Icons.close_rounded,
+                                  size: 15,
+                                ),
+                              )
+                            : null,
+                        contentPadding: const EdgeInsets.symmetric(vertical: 7),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide(
+                            color: surface.border,
+                            width: 1,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
 
@@ -1357,16 +1364,20 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen>
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            SvgPicture.asset(
-                              'assets/icons/talku_icon.svg',
-                              width: 56,
-                              height: 56,
+                            Opacity(
+                              opacity: 0.35,
+                              child: SvgPicture.asset(
+                                'assets/icons/talku_icon.svg',
+                                width: 42,
+                                height: 42,
+                              ),
                             ),
-                            const SizedBox(height: 16),
+                            const SizedBox(height: 12),
                             Text(
-                              _greetingText,
+                              'Select a conversation',
                               style: TextStyle(
-                                fontSize: 14.5,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
                                 color: surface.mutedText,
                               ),
                             ),
@@ -1403,17 +1414,21 @@ class _DesktopRailButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final selectedBg = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.06);
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: selected ? accent.withValues(alpha: 0.14) : Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
+        color: selected ? selectedBg : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           child: SizedBox(
-            width: 44,
-            height: 44,
+            width: 42,
+            height: 42,
             child: Stack(
               alignment: Alignment.center,
               children: [

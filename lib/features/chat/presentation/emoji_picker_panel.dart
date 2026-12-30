@@ -19,9 +19,10 @@ class EmojiPickerPanel extends StatefulWidget {
 class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
   int _categoryIndex = 0;
 
-  static const _categories = <({String icon, String label, List<String> items})>[
+  static const _categories =
+      <({IconData icon, String label, List<String> items})>[
     (
-      icon: '😀',
+      icon: Icons.sentiment_satisfied_outlined,
       label: 'Smileys',
       items: [
         '😀', '😃', '😄', '😁', '😆', '😅', '😂', '🤣',
@@ -33,7 +34,7 @@ class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
       ],
     ),
     (
-      icon: '👋',
+      icon: Icons.front_hand_outlined,
       label: 'Gestures',
       items: [
         '👍', '👎', '👌', '✌️', '🤞', '🤟', '🤘', '🤙',
@@ -42,8 +43,8 @@ class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
       ],
     ),
     (
-      icon: '❤️',
-      label: 'Hearts & Fun',
+      icon: Icons.favorite_border_rounded,
+      label: 'Hearts',
       items: [
         '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍',
         '💔', '❣️', '💕', '💞', '💓', '💗', '💖', '💘',
@@ -52,7 +53,7 @@ class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
       ],
     ),
     (
-      icon: '☕',
+      icon: Icons.local_cafe_outlined,
       label: 'Everyday',
       items: [
         '☕', '🧋', '🍵', '🍕', '🍔', '🍟', '🍜', '🍣',
@@ -86,18 +87,21 @@ class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
                     borderRadius: BorderRadius.circular(10),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
+                        horizontal: 9,
+                        vertical: 6,
                       ),
                       decoration: BoxDecoration(
                         color: _categoryIndex == i
-                            ? widget.accentColor.withValues(alpha: 0.14)
+                            ? surface.subtleSurface
                             : Colors.transparent,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(8),
                       ),
-                      child: Text(
+                      child: Icon(
                         _categories[i].icon,
-                        style: const TextStyle(fontSize: 17),
+                        size: 18,
+                        color: _categoryIndex == i
+                            ? widget.accentColor
+                            : surface.mutedText,
                       ),
                     ),
                   ),

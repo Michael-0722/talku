@@ -125,36 +125,44 @@ class _LoginScreenState extends State<LoginScreen> {
 
     return Scaffold(
       backgroundColor:
-          isDark ? const Color(0xFF0E1012) : const Color(0xFFF2F4F6),
+          isDark ? TalkuColors.darkCanvas : const Color(0xFFF6F7F9),
       body: SafeArea(
         child: Column(
           children: [
-            // Top-left brand header (SeaTalk-style)
+            // Quiet top-left brand mark matching Talku's app header
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 22),
               child: Row(
                 children: [
                   SvgPicture.asset(
                     'assets/icons/talku_icon.svg',
-                    width: 34,
-                    height: 34,
+                    width: 28,
+                    height: 28,
                     semanticsLabel: 'Talku',
                   ),
-                  const SizedBox(width: 10),
-                  Text(
-                    'Talku',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.4,
-                      color: accent,
+                  const SizedBox(width: 9),
+                  Text.rich(
+                    TextSpan(
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.5,
+                        color: scheme.onSurface,
+                      ),
+                      children: [
+                        const TextSpan(text: 'Talk'),
+                        TextSpan(
+                          text: 'u',
+                          style: TextStyle(color: accent),
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
             ),
 
-            // Centered two-column login workspace
+            // Centered split layout — quiet identity left, crisp sign-in panel right
             Expanded(
               child: Center(
                 child: SingleChildScrollView(
@@ -163,51 +171,41 @@ class _LoginScreenState extends State<LoginScreen> {
                     vertical: 16,
                   ),
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 940),
+                    constraints: const BoxConstraints(maxWidth: 860),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        // Left brand showcase
                         Expanded(
                           child: Padding(
-                            padding: const EdgeInsets.only(right: 56),
+                            padding: const EdgeInsets.only(right: 64),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Container(
-                                  width: 84,
-                                  height: 84,
-                                  decoration: BoxDecoration(
-                                    color: accent.withValues(alpha: 0.12),
-                                    borderRadius: BorderRadius.circular(24),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: SvgPicture.asset(
-                                    'assets/icons/talku_icon.svg',
-                                    width: 56,
-                                    height: 56,
-                                    semanticsLabel: 'Talku',
-                                  ),
+                                SvgPicture.asset(
+                                  'assets/icons/talku_icon.svg',
+                                  width: 56,
+                                  height: 56,
+                                  semanticsLabel: 'Talku',
                                 ),
-                                const SizedBox(height: 24),
+                                const SizedBox(height: 18),
                                 Text(
-                                  'Simple messaging\nand calls, everywhere.',
+                                  'Talku',
                                   style: TextStyle(
-                                    fontSize: 32,
-                                    height: 1.18,
+                                    fontSize: 34,
+                                    height: 1.12,
                                     fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.7,
+                                    letterSpacing: -0.8,
                                     color: scheme.onSurface,
                                   ),
                                 ),
-                                const SizedBox(height: 12),
+                                const SizedBox(height: 8),
                                 Text(
-                                  'Stay connected with your friends from your computer or phone in one clean workspace.',
+                                  'Private chat and calls.',
                                   style: TextStyle(
-                                    fontSize: 15,
-                                    height: 1.48,
+                                    fontSize: 16,
+                                    height: 1.45,
                                     color: surface.mutedText,
                                   ),
                                 ),
@@ -216,22 +214,30 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                         ),
 
-                        // Right sign-in card (email/password — no QR code)
                         Container(
-                          width: 400,
+                          width: 392,
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 32,
-                            vertical: 34,
+                            horizontal: 30,
+                            vertical: 32,
                           ),
                           decoration: BoxDecoration(
                             color: isDark
-                                ? const Color(0xFF1C2024)
+                                ? TalkuColors.darkSurface
                                 : Colors.white,
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(14),
                             border: Border.all(
                               color: surface.border,
                               width: 1,
                             ),
+                            boxShadow: isDark
+                                ? null
+                                : const [
+                                    BoxShadow(
+                                      color: Color(0x0D111315),
+                                      offset: Offset(0, 8),
+                                      blurRadius: 24,
+                                    ),
+                                  ],
                           ),
                           child: _buildForm(surface, isDesktop: true),
                         ),
@@ -242,14 +248,13 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
             ),
 
-            // Minimal footer
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 20),
+              padding: const EdgeInsets.symmetric(vertical: 18),
               child: Text(
-                '© 2026 Talku',
+                'Talku Web',
                 style: TextStyle(
                   fontSize: 12,
-                  color: surface.mutedText,
+                  color: surface.mutedText.withValues(alpha: 0.7),
                 ),
               ),
             ),
@@ -278,26 +283,24 @@ class _LoginScreenState extends State<LoginScreen> {
             const SizedBox(height: 20),
           ],
           Text(
-            _isCreateAccount ? 'Create account' : 'Sign in to Talku',
-            textAlign: isDesktop ? TextAlign.center : TextAlign.start,
+            _isCreateAccount ? 'Create account' : 'Sign in',
             style: TextStyle(
               fontSize: isDesktop ? 22 : 26,
               fontWeight: FontWeight.w700,
-              letterSpacing: -0.4,
+              letterSpacing: -0.45,
             ),
           ),
           const SizedBox(height: 6),
           Text(
             _isCreateAccount
-                ? 'Set up your profile to message and call friends.'
-                : 'Enter your email and password to continue.',
-            textAlign: isDesktop ? TextAlign.center : TextAlign.start,
+                ? 'Set up your profile to message and call.'
+                : 'Use your email and password to continue.',
             style: TextStyle(
               fontSize: 13.5,
               color: surface.mutedText,
             ),
           ),
-          const SizedBox(height: 26),
+          const SizedBox(height: 24),
                     if (_errorMessage != null) ...[
                       Text(
                         _errorMessage!,

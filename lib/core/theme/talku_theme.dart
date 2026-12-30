@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:talku/core/theme/talku_colors.dart';
 
@@ -64,6 +65,26 @@ abstract final class TalkuTheme {
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: scaffoldBg,
+      splashFactory: kIsWeb ? NoSplash.splashFactory : null,
+      hoverColor: textColor.withValues(alpha: 0.045),
+      highlightColor: textColor.withValues(alpha: 0.06),
+      focusColor: scheme.primary.withValues(alpha: 0.10),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: scheme.primary,
+        selectionColor: scheme.primary.withValues(alpha: 0.20),
+        selectionHandleColor: scheme.primary,
+      ),
+      scrollbarTheme: ScrollbarThemeData(
+        thickness: const WidgetStatePropertyAll(5),
+        radius: const Radius.circular(999),
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.hovered) ||
+              states.contains(WidgetState.dragged)) {
+            return mutedInk.withValues(alpha: 0.45);
+          }
+          return border;
+        }),
+      ),
       extensions: [surfaceExtension],
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {

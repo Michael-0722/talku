@@ -89,8 +89,8 @@ void main() {
     await tester.pumpWidget(const ProviderScope(child: TalkuApp()));
     await tester.pumpAndSettle();
 
-    // SeaTalk-style desktop login showcase is visible
-    expect(find.textContaining('Simple messaging'), findsOneWidget);
+    // Desktop login view is visible
+    expect(find.text('Private chat and calls.'), findsOneWidget);
 
     await tester.enterText(
       find.widgetWithText(TextFormField, 'Email'),
@@ -152,6 +152,6 @@ void main() {
     );
     await tester.tap(find.text('Sign Out'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Simple messaging'), findsOneWidget);
+    expect(find.text('Private chat and calls.'), findsOneWidget);
   });
 }

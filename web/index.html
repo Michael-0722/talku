@@ -57,48 +57,32 @@
       position: fixed;
       inset: 0;
       display: flex;
-      flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 14px;
       background: #FFFFFF;
-      color: #111315;
     }
     @media (prefers-color-scheme: dark) {
       .talku-loader {
         background: #0E1012;
-        color: #F3F4F6;
       }
     }
-    .talku-spinner {
-      width: 28px;
-      height: 28px;
-      border: 2.5px solid #E7EAEE;
-      border-top-color: #008F4C;
-      border-radius: 50%;
-      animation: talku-spin 0.75s linear infinite;
+    .talku-mark {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      background: #008F4C;
+      opacity: 0.9;
+      animation: talku-pulse 1.4s ease-in-out infinite;
     }
-    @media (prefers-color-scheme: dark) {
-      .talku-spinner {
-        border-color: #252A30;
-        border-top-color: #00B862;
-      }
-    }
-    .talku-loader-label {
-      font-size: 14px;
-      font-weight: 600;
-      letter-spacing: -0.2px;
-      opacity: 0.75;
-    }
-    @keyframes talku-spin {
-      to { transform: rotate(360deg); }
+    @keyframes talku-pulse {
+      0%, 100% { opacity: 0.85; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.95); }
     }
   </style>
 </head>
 <body>
   <div class="talku-loader" id="talku-loader" aria-label="Loading Talku">
-    <div class="talku-spinner"></div>
-    <div class="talku-loader-label">Talku</div>
+    <div class="talku-mark"></div>
   </div>
   <script>
     window.addEventListener('flutter-first-frame', function () {

@@ -1277,8 +1277,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           reverse: true,
                           keyboardDismissBehavior:
                               ScrollViewKeyboardDismissBehavior.onDrag,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
+                          padding: EdgeInsets.symmetric(
+                            horizontal:
+                                MediaQuery.sizeOf(context).width >= 900
+                                    ? 24
+                                    : 14,
                             vertical: 16,
                           ),
                           itemCount: _messages.length,
@@ -1888,7 +1891,7 @@ class _MessageTile extends StatelessWidget {
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * 0.78,
+          maxWidth: math.min(MediaQuery.sizeOf(context).width * 0.76, 520.0),
         ),
         child: Container(
           margin: EdgeInsets.only(bottom: hasSameNext ? 3 : 12),
@@ -1952,14 +1955,23 @@ class _MessageTile extends StatelessWidget {
                                   ],
                                 ),
                               ),
-                            Text(
-                              bodyText,
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                height: 1.38,
-                                color: bubbleText,
-                              ),
-                            ),
+                            kIsWeb
+                                ? SelectableText(
+                                    bodyText,
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      height: 1.38,
+                                      color: bubbleText,
+                                    ),
+                                  )
+                                : Text(
+                                    bodyText,
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      height: 1.38,
+                                      color: bubbleText,
+                                    ),
+                                  ),
                           ],
                         ),
                       ChatMessageType.audio => MessengerVoiceBubble(
