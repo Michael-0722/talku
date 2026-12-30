@@ -67,6 +67,18 @@ class TalkuAvatar extends StatelessWidget {
     final bgForDot =
         dotBorderColor ?? Theme.of(context).scaffoldBackgroundColor;
 
+    final fallbackInitial = Center(
+      child: Text(
+        _initial,
+        style: TextStyle(
+          color: fgColor,
+          fontSize: radius * 0.68,
+          fontWeight: FontWeight.w600,
+          height: 1.0,
+        ),
+      ),
+    );
+
     final core = Container(
       width: diameter,
       height: diameter,
@@ -79,18 +91,10 @@ class TalkuAvatar extends StatelessWidget {
           ? CachedNetworkImage(
               imageUrl: imageUrl!,
               fit: BoxFit.cover,
+              placeholder: (_, _) => fallbackInitial,
+              errorWidget: (_, _, _) => fallbackInitial,
             )
-          : Center(
-              child: Text(
-                _initial,
-                style: TextStyle(
-                  color: fgColor,
-                  fontSize: radius * 0.68,
-                  fontWeight: FontWeight.w600,
-                  height: 1.0,
-                ),
-              ),
-            ),
+          : fallbackInitial,
     );
 
     if (!showOnlineDot || !isOnline) return core;

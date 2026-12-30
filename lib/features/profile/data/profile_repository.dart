@@ -71,24 +71,30 @@ class ProfileRepository {
         .timeout(NetGuard.writeTimeout);
   }
 
-  /// Uploads a profile picture to `chat-media/$userId/avatar.$extension`,
-  /// persists its storage path to `profiles.avatar_url`, and returns a signed URL.
+  /// Uploads a profile picture to a unique path under `chat-media/$userId/`
+  /// (`upsert: false` so it works with INSERT-only Storage RLS policies and
+  /// avoids stale browser/image caching), persists its storage path to
+  /// `profiles.avatar_url`, and returns a fresh signed URL.
   Future<String?> uploadAvatar({
     required Uint8List bytes,
-    String extension = 'jpg',
-    String contentType = 'image/jpeg',
+    String extension = 'png',
+    String contentType = 'image/png',
   }) async {
     if (!SupabaseService.isReady) return null;
     final userId = SupabaseService.client.auth.currentUser?.id;
     if (userId == null) return null;
 
-    final storagePath = '$userId/avatar.$extension';
+    final cleanExt = extension.replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final ext = cleanExt.isEmpty ? 'png' : cleanExt;
+    final storagePath =
+        '$userId/avatar_${DateTime.now().millisecondsSinceEpoch}.$ext';
+
     await SupabaseService.client.storage
         .from(ChatRepository.mediaBucket)
         .uploadBinary(
           storagePath,
           bytes,
-          fileOptions: FileOptions(contentType: contentType, upsert: true),
+          fileOptions: FileOptions(contentType: contentType, upsert: false),
         )
         .timeout(NetGuard.uploadTimeout);
 
@@ -101,6 +107,10 @@ class ProfileRepository {
         .eq('id', userId)
         .timeout(NetGuard.writeTimeout);
 
-    return resolveAvatarUrl(storagePath);
+    final signedUrl = await resolveAvatarUrl(storagePath);
+    if (signedUrl == null || signedUrl.isEmpty) {
+      throw StateError('Avatar uploaded, but could not generate preview URL.');
+    }
+    return signedUrl;
   }
 }

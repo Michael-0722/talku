@@ -8,6 +8,7 @@ import 'package:talku/core/theme/theme_controller.dart';
 import 'package:talku/core/widgets/talku_avatar.dart';
 import 'package:talku/core/widgets/talku_qr_code.dart';
 import 'package:talku/features/profile/data/profile_repository.dart';
+import 'package:talku/features/profile/presentation/avatar_crop_dialog.dart';
 import 'package:talku/services/supabase_service.dart';
 
 /// Restrained, native-feeling Profile & Settings screen:
@@ -77,26 +78,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
   Future<void> _pickAndUploadAvatar() async {
-    final picked = await _imagePicker.pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 80,
-      maxWidth: 720,
-    );
-    if (picked == null) return;
+    final picked = await _imagePicker.pickImage(source: ImageSource.gallery);
+    if (picked == null || !mounted) return;
+
+    final rawBytes = await picked.readAsBytes();
+    if (!mounted) return;
+
+    // Open interactive circular crop/zoom/rotate editor before uploading.
+    final croppedBytes = await AvatarCropDialog.show(context, rawBytes);
+    if (croppedBytes == null || !mounted) return;
 
     setState(() => _isUploadingAvatar = true);
     try {
-      final bytes = await picked.readAsBytes();
-      final ext = picked.name.contains('.')
-          ? picked.name.split('.').last.toLowerCase()
-          : 'jpg';
-      final contentType = ext == 'png' ? 'image/png' : 'image/jpeg';
-
       if (SupabaseService.isReady) {
         final signedUrl = await _profileRepo.uploadAvatar(
-          bytes: bytes,
-          extension: ext,
-          contentType: contentType,
+          bytes: croppedBytes,
+          extension: 'png',
+          contentType: 'image/png',
         );
         if (mounted && signedUrl != null) {
           setState(() => _avatarUrl = signedUrl);
@@ -115,7 +113,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not update photo: $e')),
+          const SnackBar(
+            content: Text('Could not update profile photo. Please try again.'),
+          ),
         );
       }
     } finally {

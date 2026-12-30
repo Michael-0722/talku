@@ -1903,14 +1903,20 @@ class _MessageTile extends StatelessWidget {
                 clipBehavior: Clip.none,
                 children: [
                   Container(
+                    clipBehavior: message.type == ChatMessageType.image
+                        ? Clip.antiAlias
+                        : Clip.none,
                     padding: message.type == ChatMessageType.image
-                        ? const EdgeInsets.all(4)
+                        ? EdgeInsets.zero
                         : const EdgeInsets.symmetric(
                             horizontal: 14,
                             vertical: 10,
                           ),
                     decoration: BoxDecoration(
-                      color: bubbleBg,
+                      color: message.type == ChatMessageType.image &&
+                              message.text.isEmpty
+                          ? Colors.transparent
+                          : bubbleBg,
                       borderRadius: radius,
                     ),
                     child: switch (message.type) {
@@ -1990,75 +1996,72 @@ class _MessageTile extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(16),
-                                child: message.signedMediaUrl != null &&
-                                        message.signedMediaUrl!.isNotEmpty
-                                    ? ConstrainedBox(
-                                        constraints: const BoxConstraints(
-                                          maxWidth: 235,
-                                          maxHeight: 265,
-                                          minWidth: 160,
-                                          minHeight: 120,
-                                        ),
-                                        child: CachedNetworkImage(
-                                          imageUrl: message.signedMediaUrl!,
-                                          fit: BoxFit.cover,
-                                          placeholder: (_, _) => Container(
-                                            width: 210,
-                                            height: 160,
-                                            color: surface.subtleSurface,
-                                            child: Center(
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                                color: themeColor,
-                                              ),
-                                            ),
-                                          ),
-                                          errorWidget: (_, _, _) => Container(
-                                            width: 210,
-                                            height: 160,
-                                            color: surface.subtleSurface,
-                                            child: const Icon(
-                                              Icons.broken_image_outlined,
+                              message.signedMediaUrl != null &&
+                                      message.signedMediaUrl!.isNotEmpty
+                                  ? ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 260,
+                                        maxHeight: 280,
+                                        minWidth: 160,
+                                        minHeight: 120,
+                                      ),
+                                      child: CachedNetworkImage(
+                                        imageUrl: message.signedMediaUrl!,
+                                        fit: BoxFit.cover,
+                                        placeholder: (_, _) => Container(
+                                          width: 210,
+                                          height: 160,
+                                          color: surface.subtleSurface,
+                                          child: Center(
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: themeColor,
                                             ),
                                           ),
                                         ),
-                                      )
-                                    : Container(
-                                        width: 210,
-                                        height: 140,
-                                        decoration: const BoxDecoration(
-                                          gradient: LinearGradient(
-                                            begin: Alignment.topLeft,
-                                            end: Alignment.bottomRight,
-                                            colors: [
-                                              Color(0xFF0E4D37),
-                                              Color(0xFF00C46A),
-                                            ],
-                                          ),
-                                        ),
-                                        child: const Center(
-                                          child: Icon(
-                                            Icons.photo_outlined,
-                                            color: Colors.white,
-                                            size: 40,
+                                        errorWidget: (_, _, _) => Container(
+                                          width: 210,
+                                          height: 160,
+                                          color: surface.subtleSurface,
+                                          child: const Icon(
+                                            Icons.broken_image_outlined,
                                           ),
                                         ),
                                       ),
-                              ),
+                                    )
+                                  : Container(
+                                      width: 210,
+                                      height: 140,
+                                      decoration: const BoxDecoration(
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                          colors: [
+                                            Color(0xFF0E4D37),
+                                            Color(0xFF00C46A),
+                                          ],
+                                        ),
+                                      ),
+                                      child: const Center(
+                                        child: Icon(
+                                          Icons.photo_outlined,
+                                          color: Colors.white,
+                                          size: 40,
+                                        ),
+                                      ),
+                                    ),
                               if (message.text.isNotEmpty)
                                 Padding(
                                   padding: const EdgeInsets.fromLTRB(
+                                    12,
                                     8,
-                                    6,
+                                    12,
                                     8,
-                                    4,
                                   ),
                                   child: Text(
                                     message.text,
                                     style: TextStyle(
-                                      fontSize: 13,
+                                      fontSize: 13.5,
                                       color: bubbleText,
                                     ),
                                   ),
