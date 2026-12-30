@@ -54,6 +54,7 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen>
   ChatFriend? _selectedFriend;
   bool _isRefreshingInbox = false;
   bool _pendingInboxRefresh = false;
+  int _pendingRequestCount = 0;
   String? _inboxError;
 
   @override
@@ -153,13 +154,16 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen>
         ),
         _friendshipRepo.getAcceptedFriends(),
         _chatRepo.fetchConversationSummaries(),
+        _friendshipRepo.getIncomingRequestCount(),
       ]);
       final profile = results[0];
       final accepted = results[1] as List;
       final summaries = results[2] as Map<String, ConversationSummary>;
+      final pendingCount = results[3] as int;
       if (!mounted) return;
       setState(() {
         _inboxError = null;
+        _pendingRequestCount = pendingCount;
         if (profile != null) {
           _userName = profile.displayName as String;
           _userBio = profile.bio as String;
@@ -464,10 +468,40 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen>
                 }
               });
             },
-            icon: Icon(
-              Icons.add_rounded,
-              size: 26,
-              color: scheme.onSurface,
+            icon: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(
+                  Icons.add_rounded,
+                  size: 26,
+                  color: scheme.onSurface,
+                ),
+                if (_pendingRequestCount > 0)
+                  Positioned(
+                    right: -4,
+                    top: -3,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4.5,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: TalkuColors.coralRed,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        _pendingRequestCount > 99
+                            ? '99+'
+                            : '$_pendingRequestCount',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
             itemBuilder: (context) => [
               PopupMenuItem<String>(
@@ -502,9 +536,11 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen>
                       color: scheme.onSurface,
                     ),
                     const SizedBox(width: 12),
-                    const Text(
-                      'Search',
-                      style: TextStyle(
+                    Text(
+                      _pendingRequestCount > 0
+                          ? 'Requests & Search ($_pendingRequestCount)'
+                          : 'Search',
+                      style: const TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w500,
                       ),
@@ -923,10 +959,13 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen>
                 const SizedBox(height: 8),
                 _DesktopRailButton(
                   icon: Icons.person_add_alt_1_rounded,
-                  tooltip: 'Connect / Add friend',
+                  tooltip: _pendingRequestCount > 0
+                      ? 'Connect ($_pendingRequestCount pending)'
+                      : 'Connect / Add friend',
                   selected: _desktopTab == _DesktopTab.connect,
                   accent: accent,
                   muted: surface.mutedText,
+                  badgeCount: _pendingRequestCount,
                   onTap: () => setState(() => _desktopTab = _DesktopTab.connect),
                 ),
                 const Spacer(),
@@ -1264,6 +1303,11 @@ class _MessagesHomeScreenState extends State<MessagesHomeScreen>
               _DesktopTab.connect => ConnectScreen(
                   key: const ValueKey('desktop-connect'),
                   isEmbedded: true,
+                  onRequestsChanged: () {
+                    if (SupabaseService.isReady) {
+                      unawaited(_loadFromSupabase());
+                    }
+                  },
                   onFriendAdded: (friend) {
                     if (_friends.any((f) => f.id == friend.id)) return;
                     setState(() {

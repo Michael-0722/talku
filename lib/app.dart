@@ -30,6 +30,7 @@ class _TalkuAppState extends State<TalkuApp> {
   StreamSubscription<AuthState>? _authSub;
   RealtimeChannel? _incomingCallsChannel;
   RealtimeChannel? _webMessagesChannel;
+  RealtimeChannel? _webFriendRequestsChannel;
   bool _showingIncomingCall = false;
   String? _signedInUserName;
   String? _listeningUserId;
@@ -57,6 +58,8 @@ class _TalkuAppState extends State<TalkuApp> {
           _incomingCallsChannel = null;
           unawaited(SupabaseService.removeChannel(_webMessagesChannel));
           _webMessagesChannel = null;
+          unawaited(SupabaseService.removeChannel(_webFriendRequestsChannel));
+          _webFriendRequestsChannel = null;
         }
       });
     }
@@ -108,6 +111,43 @@ class _TalkuAppState extends State<TalkuApp> {
                   ? body
                   : 'Sent you a message',
               tag: 'talku-msg-${row['id'] ?? ''}',
+            );
+          },
+        )
+        .subscribe();
+
+    unawaited(SupabaseService.removeChannel(_webFriendRequestsChannel));
+    _webFriendRequestsChannel = SupabaseService.client
+        .channel('web-friend-req-notify:$userId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'friendships',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'addressee_id',
+            value: userId,
+          ),
+          callback: (payload) async {
+            final row = payload.newRecord;
+            if (row['status'] != 'pending') return;
+            final requesterId = row['requester_id'] as String?;
+            String requesterName = 'Someone';
+            if (requesterId != null && requesterId.isNotEmpty) {
+              try {
+                final profile = await SupabaseService.client
+                    .from('profiles')
+                    .select('display_name')
+                    .eq('id', requesterId)
+                    .maybeSingle();
+                final name = (profile?['display_name'] as String?)?.trim();
+                if (name != null && name.isNotEmpty) requesterName = name;
+              } catch (_) {}
+            }
+            WebNotificationService.show(
+              title: 'New friend request',
+              body: '$requesterName wants to connect on Talku',
+              tag: 'talku-req-${row['id'] ?? ''}',
             );
           },
         )
@@ -188,8 +228,10 @@ class _TalkuAppState extends State<TalkuApp> {
     _authSub?.cancel();
     unawaited(SupabaseService.removeChannel(_incomingCallsChannel));
     unawaited(SupabaseService.removeChannel(_webMessagesChannel));
+    unawaited(SupabaseService.removeChannel(_webFriendRequestsChannel));
     _incomingCallsChannel = null;
     _webMessagesChannel = null;
+    _webFriendRequestsChannel = null;
     PushCallkitService.dispose();
     super.dispose();
   }
@@ -201,6 +243,8 @@ class _TalkuAppState extends State<TalkuApp> {
       _incomingCallsChannel = null;
       await SupabaseService.removeChannel(_webMessagesChannel);
       _webMessagesChannel = null;
+      await SupabaseService.removeChannel(_webFriendRequestsChannel);
+      _webFriendRequestsChannel = null;
       await PushCallkitService.endAllCalls();
       ChatRepository.clearCache();
       await _authRepo.signOut();

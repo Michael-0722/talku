@@ -12,6 +12,7 @@ import 'package:talku/features/calls/data/webrtc_service.dart';
 import 'package:talku/features/calls/presentation/active_call_overlay.dart';
 import 'package:talku/services/push_callkit_service.dart';
 import 'package:talku/services/supabase_service.dart';
+import 'package:talku/services/system_pip_service.dart';
 
 /// Restrained, native iOS/Signal-style Audio & Video Call screen:
 /// zero radial glow blobs, zero SaaS lock badges, clean centered header & timer.
@@ -76,6 +77,7 @@ class _CallScreenState extends State<CallScreen> {
     _activeCallId = widget.callId;
     if (widget.managedByOverlay) {
       ActiveCallController.instance.bindEndHandler(_endCall);
+      ActiveCallController.instance.bindToggleMuteHandler(_toggleMute);
     }
     if (_isLive) {
       _statusText = widget.isCaller ? 'Calling...' : 'Connecting...';
@@ -88,6 +90,13 @@ class _CallScreenState extends State<CallScreen> {
     });
   }
 
+  void _toggleMute() {
+    if (!mounted) return;
+    setState(() => _isMuted = !_isMuted);
+    if (_isLive) _webrtc.setMuted(_isMuted);
+    _syncOverlayState();
+  }
+
   void _syncOverlayState() {
     if (!widget.managedByOverlay) return;
     ActiveCallController.instance.updateLiveInfo(
@@ -95,7 +104,9 @@ class _CallScreenState extends State<CallScreen> {
       statusText: _statusText,
       isMuted: _isMuted,
       isVideoEnabled: _isVideoEnabled,
+      isFrontCamera: _isFrontCamera,
       remoteHasVideo: _remoteHasVideo,
+      localRenderer: _isLive ? _webrtc.localRenderer : null,
       remoteRenderer: _isLive ? _webrtc.remoteRenderer : null,
     );
   }
@@ -374,6 +385,7 @@ class _CallScreenState extends State<CallScreen> {
     _acceptRetryTimer?.cancel();
     if (widget.managedByOverlay) {
       ActiveCallController.instance.bindEndHandler(null);
+      ActiveCallController.instance.bindToggleMuteHandler(null);
     }
     unawaited(_ringService.dispose());
     unawaited(SupabaseService.removeChannel(_callStatusChannel));
@@ -416,20 +428,79 @@ class _CallScreenState extends State<CallScreen> {
     if (mounted) _closeWithResult(resultLabel);
   }
 
+  Future<void> _handlePopOutPip() async {
+    final popped = await SystemPipService.enterPopOutPip();
+    if (!popped && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Pop-out window activates once video is connected.'),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scaffold = Scaffold(
       backgroundColor: TalkuColors.darkCanvas,
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            final height = constraints.maxHeight;
-            final isDesktop = width >= 768;
-            final isWideBar = width >= 600;
-            final showRemoteVideo =
-                _isVideoEnabled && _isLive && _remoteHasVideo;
-            final useSplitView = isDesktop && _isVideoEnabled && _isSplitLayout;
+      body: ValueListenableBuilder<bool>(
+        valueListenable: SystemPipService.isInSystemPip,
+        builder: (context, inSystemPip, _) {
+          final showRemoteVideo =
+              _isVideoEnabled && _isLive && _remoteHasVideo;
+
+          // Clean full-bleed OS PiP window when Android shrinks Talku over Home/other apps.
+          if (inSystemPip) {
+            return Stack(
+              children: [
+                Positioned.fill(
+                  child: showRemoteVideo
+                      ? RTCVideoView(
+                          _webrtc.remoteRenderer,
+                          objectFit:
+                              RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                        )
+                      : _buildAvatarPlaceholder(
+                          name: widget.partnerName,
+                          subtitle: _formattedDuration,
+                          avatarRadius: 28,
+                        ),
+                ),
+                if (_isVideoEnabled && _isLive)
+                  Positioned(
+                    right: 6,
+                    top: 6,
+                    child: Container(
+                      width: 42,
+                      height: 58,
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: RTCVideoView(
+                        _webrtc.localRenderer,
+                        mirror: _isFrontCamera,
+                        objectFit:
+                            RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          }
+
+          return SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                final height = constraints.maxHeight;
+                final isDesktop = width >= 768;
+                final isWideBar = width >= 600;
+                final useSplitView =
+                    isDesktop && _isVideoEnabled && _isSplitLayout;
 
             // Dynamic PiP sizing: 16:9 landscape on desktop (Messenger Web),
             // compact portrait on phones.
@@ -630,39 +701,69 @@ class _CallScreenState extends State<CallScreen> {
                               : const SizedBox.shrink(),
                         ),
                       ),
-                      if (isDesktop && _isVideoEnabled)
-                        Tooltip(
-                          message: _isSplitLayout
-                              ? 'Switch to Picture-in-Picture'
-                              : 'Switch to Side-by-Side view',
-                          child: SizedBox(
-                            width: 42,
-                            height: 42,
-                            child: IconButton(
-                              onPressed: () {
-                                setState(
-                                  () => _isSplitLayout = !_isSplitLayout,
-                                );
-                              },
-                              style: IconButton.styleFrom(
-                                backgroundColor: _isSplitLayout
-                                    ? Colors.white
-                                    : Colors.white.withValues(alpha: 0.12),
-                                foregroundColor: _isSplitLayout
-                                    ? TalkuColors.pineCharcoal
-                                    : Colors.white,
-                              ),
-                              icon: Icon(
-                                _isSplitLayout
-                                    ? Icons.picture_in_picture_alt_rounded
-                                    : Icons.view_column_rounded,
-                                size: 20,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (SystemPipService.canPopOut && _isVideoEnabled)
+                            Tooltip(
+                              message: 'Pop out video window',
+                              child: SizedBox(
+                                width: 42,
+                                height: 42,
+                                child: IconButton(
+                                  onPressed: _handlePopOutPip,
+                                  style: IconButton.styleFrom(
+                                    backgroundColor:
+                                        Colors.white.withValues(alpha: 0.12),
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.picture_in_picture_rounded,
+                                    size: 20,
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                        )
-                      else
-                        const SizedBox(width: 42),
+                          if (SystemPipService.canPopOut &&
+                              _isVideoEnabled &&
+                              isDesktop)
+                            const SizedBox(width: 8),
+                          if (isDesktop && _isVideoEnabled)
+                            Tooltip(
+                              message: _isSplitLayout
+                                  ? 'Switch to Picture-in-Picture'
+                                  : 'Switch to Side-by-Side view',
+                              child: SizedBox(
+                                width: 42,
+                                height: 42,
+                                child: IconButton(
+                                  onPressed: () {
+                                    setState(
+                                      () => _isSplitLayout = !_isSplitLayout,
+                                    );
+                                  },
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: _isSplitLayout
+                                        ? Colors.white
+                                        : Colors.white.withValues(alpha: 0.12),
+                                    foregroundColor: _isSplitLayout
+                                        ? TalkuColors.pineCharcoal
+                                        : Colors.white,
+                                  ),
+                                  icon: Icon(
+                                    _isSplitLayout
+                                        ? Icons.picture_in_picture_alt_rounded
+                                        : Icons.view_column_rounded,
+                                    size: 20,
+                                  ),
+                                ),
+                              ),
+                            )
+                          else if (!(SystemPipService.canPopOut &&
+                              _isVideoEnabled))
+                            const SizedBox(width: 42),
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -794,6 +895,8 @@ class _CallScreenState extends State<CallScreen> {
             );
           },
         ),
+      );
+        },
       ),
     );
 
@@ -815,6 +918,7 @@ class _CallScreenState extends State<CallScreen> {
       onTap: () {
         setState(() => _isFrontCamera = !_isFrontCamera);
         if (_isLive) _webrtc.switchCamera();
+        _syncOverlayState();
       },
       child: Container(
         padding: const EdgeInsets.all(6),
@@ -874,11 +978,7 @@ class _CallScreenState extends State<CallScreen> {
         label: _isMuted ? 'Unmute' : 'Mute',
         isActive: _isMuted,
         compact: compact,
-        onTap: () {
-          setState(() => _isMuted = !_isMuted);
-          if (_isLive) _webrtc.setMuted(_isMuted);
-          _syncOverlayState();
-        },
+        onTap: _toggleMute,
       ),
       _CallControlButton(
         icon: _isSpeaker ? Icons.volume_up_rounded : Icons.hearing_rounded,

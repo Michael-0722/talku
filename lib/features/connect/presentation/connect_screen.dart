@@ -16,11 +16,13 @@ class ConnectScreen extends StatefulWidget {
   const ConnectScreen({
     super.key,
     required this.onFriendAdded,
+    this.onRequestsChanged,
     this.initialQuery,
     this.isEmbedded = false,
   });
 
   final void Function(ChatFriend friend) onFriendAdded;
+  final VoidCallback? onRequestsChanged;
   final String? initialQuery;
   final bool isEmbedded;
 
@@ -199,6 +201,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         (r) => r.friendshipId == item.friendshipId,
       );
     });
+    widget.onRequestsChanged?.call();
     if (accept) {
       widget.onFriendAdded(
         ChatFriend(

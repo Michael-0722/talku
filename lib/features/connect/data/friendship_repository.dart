@@ -144,4 +144,22 @@ class FriendshipRepository {
     }
     return items;
   }
+
+  /// Lightweight count of pending incoming friend requests for live badge dots.
+  Future<int> getIncomingRequestCount() async {
+    if (!SupabaseService.isReady || _myId == null) return 0;
+    final myId = _myId!;
+    try {
+      final rows = await SupabaseService.client
+          .from('friendships')
+          .select('id')
+          .eq('addressee_id', myId)
+          .eq('status', 'pending')
+          .limit(100)
+          .timeout(NetGuard.readTimeout);
+      return rows.length;
+    } catch (_) {
+      return 0;
+    }
+  }
 }

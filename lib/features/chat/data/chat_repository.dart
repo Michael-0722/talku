@@ -22,6 +22,35 @@ class ConversationSummary {
   final DateTime? lastTimestamp;
 }
 
+/// Persisted chat customization (shared theme/emoji + personal nickname/mute).
+class ConversationCustomization {
+  const ConversationCustomization({
+    this.themeColorValue,
+    this.quickEmoji,
+    this.nickname,
+    this.isMuted = false,
+  });
+
+  final int? themeColorValue;
+  final String? quickEmoji;
+  final String? nickname;
+  final bool isMuted;
+
+  ConversationCustomization copyWith({
+    int? themeColorValue,
+    String? quickEmoji,
+    String? nickname,
+    bool? isMuted,
+  }) {
+    return ConversationCustomization(
+      themeColorValue: themeColorValue ?? this.themeColorValue,
+      quickEmoji: quickEmoji ?? this.quickEmoji,
+      nickname: nickname ?? this.nickname,
+      isMuted: isMuted ?? this.isMuted,
+    );
+  }
+}
+
 /// Handles Supabase 1-on-1 message queries, Realtime subscriptions,
 /// read receipts, and private `chat-media` uploads + signed URLs.
 class ChatRepository {
@@ -32,6 +61,8 @@ class ChatRepository {
       {};
   static final Map<String, Future<String?>> _inFlightSignedUrls = {};
   static final Map<String, String> _draftCache = {};
+  static final Map<String, ConversationCustomization> _customizationCache = {};
+  static final Map<String, Map<String, String>> _reactionsCache = {};
   static List<ChatFriend>? _inboxCache;
   final _uuid = const Uuid();
 
@@ -75,7 +106,21 @@ class ChatRepository {
     _signedUrlCache.clear();
     _inFlightSignedUrls.clear();
     _draftCache.clear();
+    _customizationCache.clear();
+    _reactionsCache.clear();
     _inboxCache = null;
+  }
+
+  static ConversationCustomization? getCachedCustomization(String partnerId) =>
+      _customizationCache[partnerId];
+
+  static Map<String, String>? getCachedReactions(String partnerId) {
+    final map = _reactionsCache[partnerId];
+    return map != null ? Map<String, String>.from(map) : null;
+  }
+
+  static void setCachedReactions(String partnerId, Map<String, String> map) {
+    _reactionsCache[partnerId] = Map<String, String>.from(map);
   }
 
   /// Generates a client-side UUID for idempotent message sends and retries.
@@ -489,5 +534,231 @@ class ChatRepository {
     }();
     _inFlightSignedUrls[storagePath] = future;
     return future;
+  }
+
+  /// Fetches reactions for the given [messageIds]. Fails silently if the
+  /// `message_reactions` migration has not been applied yet.
+  Future<Map<String, String>> fetchReactions(
+    String partnerId,
+    List<String> messageIds,
+  ) async {
+    if (!SupabaseService.isReady || messageIds.isEmpty) return {};
+    try {
+      final rows = await SupabaseService.client
+          .from('message_reactions')
+          .select('message_id, emoji, updated_at')
+          .inFilter('message_id', messageIds)
+          .order('updated_at', ascending: true)
+          .timeout(NetGuard.readTimeout);
+      final map = <String, String>{};
+      for (final row in rows) {
+        final msgId = row['message_id'] as String?;
+        final emoji = row['emoji'] as String?;
+        if (msgId != null && emoji != null && emoji.isNotEmpty) {
+          map[msgId] = emoji;
+        }
+      }
+      _reactionsCache[partnerId] = Map<String, String>.from(map);
+      return map;
+    } catch (e) {
+      NetGuard.logOp('chat.fetchReactions', state: 'skipped', error: e);
+      return getCachedReactions(partnerId) ?? {};
+    }
+  }
+
+  /// Persists or removes the current user's emoji reaction on [messageId].
+  Future<void> setMessageReaction({
+    required String messageId,
+    required String? emoji,
+  }) async {
+    final myId = _myId;
+    if (!SupabaseService.isReady || myId == null) return;
+    try {
+      if (emoji == null || emoji.isEmpty) {
+        await SupabaseService.client
+            .from('message_reactions')
+            .delete()
+            .eq('message_id', messageId)
+            .eq('user_id', myId)
+            .timeout(NetGuard.writeTimeout);
+      } else {
+        await SupabaseService.client
+            .from('message_reactions')
+            .upsert({
+              'message_id': messageId,
+              'user_id': myId,
+              'emoji': emoji,
+              'updated_at': DateTime.now().toUtc().toIso8601String(),
+            })
+            .timeout(NetGuard.writeTimeout);
+      }
+    } catch (e) {
+      NetGuard.logOp('chat.setReaction', id: messageId, state: 'skipped', error: e);
+    }
+  }
+
+  /// Watches realtime reaction changes for messages in a conversation.
+  RealtimeChannel? subscribeToReactions({
+    required String partnerId,
+    required bool Function(String messageId) isTrackedMessage,
+    required void Function(String messageId, String? emoji) onChanged,
+  }) {
+    final myId = _myId;
+    if (!SupabaseService.isReady || myId == null) return null;
+
+    return SupabaseService.client
+        .channel('reactions:${pairKey(myId, partnerId)}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'message_reactions',
+          callback: (payload) {
+            if (payload.eventType == PostgresChangeEvent.delete) {
+              final msgId = payload.oldRecord['message_id'] as String?;
+              if (msgId != null && isTrackedMessage(msgId)) {
+                onChanged(msgId, null);
+              }
+              return;
+            }
+            final msgId = payload.newRecord['message_id'] as String?;
+            final emoji = payload.newRecord['emoji'] as String?;
+            if (msgId != null && isTrackedMessage(msgId)) {
+              onChanged(msgId, emoji);
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  /// Loads shared theme/emoji and personal nickname/mute settings in parallel.
+  Future<ConversationCustomization> fetchCustomization(String partnerId) async {
+    final myId = _myId;
+    if (!SupabaseService.isReady || myId == null) {
+      return const ConversationCustomization();
+    }
+    final key = pairKey(myId, partnerId);
+    final results = await Future.wait<Map<String, dynamic>?>([
+      SupabaseService.client
+          .from('conversation_settings')
+          .select('theme_color_value, quick_emoji')
+          .eq('pair_key', key)
+          .maybeSingle()
+          .timeout(NetGuard.readTimeout)
+          .then<Map<String, dynamic>?>((v) => v, onError: (_) => null),
+      SupabaseService.client
+          .from('user_conversation_prefs')
+          .select('nickname, is_muted')
+          .eq('user_id', myId)
+          .eq('partner_id', partnerId)
+          .maybeSingle()
+          .timeout(NetGuard.readTimeout)
+          .then<Map<String, dynamic>?>((v) => v, onError: (_) => null),
+    ]);
+
+    final shared = results[0];
+    final personal = results[1];
+    final custom = ConversationCustomization(
+      themeColorValue: (shared?['theme_color_value'] as num?)?.toInt(),
+      quickEmoji: shared?['quick_emoji'] as String?,
+      nickname: personal?['nickname'] as String?,
+      isMuted: personal?['is_muted'] == true,
+    );
+    _customizationCache[partnerId] = custom;
+    return custom;
+  }
+
+  /// Persists shared chat theme color & quick emoji for both participants.
+  Future<void> saveSharedSettings({
+    required String partnerId,
+    required int themeColorValue,
+    required String quickEmoji,
+  }) async {
+    final myId = _myId;
+    if (!SupabaseService.isReady || myId == null) return;
+    final ids = [myId, partnerId]..sort();
+    final key = '${ids[0]}_${ids[1]}';
+    final current = _customizationCache[partnerId] ??
+        const ConversationCustomization();
+    _customizationCache[partnerId] = current.copyWith(
+      themeColorValue: themeColorValue,
+      quickEmoji: quickEmoji,
+    );
+    try {
+      await SupabaseService.client
+          .from('conversation_settings')
+          .upsert({
+            'pair_key': key,
+            'user_a': ids[0],
+            'user_b': ids[1],
+            'theme_color_value': themeColorValue,
+            'quick_emoji': quickEmoji,
+            'updated_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .timeout(NetGuard.writeTimeout);
+    } catch (e) {
+      NetGuard.logOp('chat.saveSharedSettings', state: 'skipped', error: e);
+    }
+  }
+
+  /// Persists the current user's personal nickname & mute preference for [partnerId].
+  Future<void> savePersonalPrefs({
+    required String partnerId,
+    required String nickname,
+    required bool isMuted,
+  }) async {
+    final myId = _myId;
+    if (!SupabaseService.isReady || myId == null) return;
+    final current = _customizationCache[partnerId] ??
+        const ConversationCustomization();
+    _customizationCache[partnerId] = current.copyWith(
+      nickname: nickname,
+      isMuted: isMuted,
+    );
+    try {
+      await SupabaseService.client
+          .from('user_conversation_prefs')
+          .upsert({
+            'user_id': myId,
+            'partner_id': partnerId,
+            'nickname': nickname,
+            'is_muted': isMuted,
+            'updated_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .timeout(NetGuard.writeTimeout);
+    } catch (e) {
+      NetGuard.logOp('chat.savePersonalPrefs', state: 'skipped', error: e);
+    }
+  }
+
+  /// Subscribes to live shared chat theme & quick emoji updates from the partner.
+  RealtimeChannel? subscribeToSharedSettings({
+    required String partnerId,
+    required void Function(int? themeColorValue, String? quickEmoji) onChanged,
+  }) {
+    final myId = _myId;
+    if (!SupabaseService.isReady || myId == null) return null;
+    final key = pairKey(myId, partnerId);
+
+    return SupabaseService.client
+        .channel('conv-settings:$key')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'conversation_settings',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'pair_key',
+            value: key,
+          ),
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row.isEmpty) return;
+            onChanged(
+              (row['theme_color_value'] as num?)?.toInt(),
+              row['quick_emoji'] as String?,
+            );
+          },
+        )
+        .subscribe();
   }
 }

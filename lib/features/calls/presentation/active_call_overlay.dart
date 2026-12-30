@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:talku/core/theme/talku_colors.dart';
 import 'package:talku/core/widgets/talku_avatar.dart';
 import 'package:talku/features/calls/presentation/call_screen.dart';
+import 'package:talku/services/system_pip_service.dart';
 
 /// Describes an active call managed at the app root so it can float
 /// as a draggable picture-in-picture bubble while the user uses Talku.
@@ -37,9 +39,12 @@ class ActiveCallController extends ChangeNotifier {
   String _statusText = 'Calling...';
   bool _isMuted = false;
   bool _isVideoEnabled = false;
+  bool _isFrontCamera = true;
   bool _remoteHasVideo = false;
+  RTCVideoRenderer? _localRenderer;
   RTCVideoRenderer? _remoteRenderer;
   Future<void> Function()? _onEndRequested;
+  VoidCallback? _onToggleMuteRequested;
   int _sessionToken = 0;
 
   ActiveCallSession? get session => _session;
@@ -50,7 +55,9 @@ class ActiveCallController extends ChangeNotifier {
   String get statusText => _statusText;
   bool get isMuted => _isMuted;
   bool get isVideoEnabled => _isVideoEnabled;
+  bool get isFrontCamera => _isFrontCamera;
   bool get remoteHasVideo => _remoteHasVideo;
+  RTCVideoRenderer? get localRenderer => _localRenderer;
   RTCVideoRenderer? get remoteRenderer => _remoteRenderer;
 
   void startCall(ActiveCallSession session) {
@@ -69,13 +76,23 @@ class ActiveCallController extends ChangeNotifier {
     _statusText = session.isCaller ? 'Calling...' : 'Connecting...';
     _isMuted = false;
     _isVideoEnabled = session.isVideo;
+    _isFrontCamera = true;
     _remoteHasVideo = false;
+    _localRenderer = null;
     _remoteRenderer = null;
     notifyListeners();
   }
 
   void bindEndHandler(Future<void> Function()? handler) {
     _onEndRequested = handler;
+  }
+
+  void bindToggleMuteHandler(VoidCallback? handler) {
+    _onToggleMuteRequested = handler;
+  }
+
+  void requestToggleMute() {
+    _onToggleMuteRequested?.call();
   }
 
   void minimize() {
@@ -95,7 +112,9 @@ class ActiveCallController extends ChangeNotifier {
     String? statusText,
     bool? isMuted,
     bool? isVideoEnabled,
+    bool? isFrontCamera,
     bool? remoteHasVideo,
+    RTCVideoRenderer? localRenderer,
     RTCVideoRenderer? remoteRenderer,
   }) {
     if (_session == null) return;
@@ -103,7 +122,9 @@ class ActiveCallController extends ChangeNotifier {
     if (statusText != null) _statusText = statusText;
     if (isMuted != null) _isMuted = isMuted;
     if (isVideoEnabled != null) _isVideoEnabled = isVideoEnabled;
+    if (isFrontCamera != null) _isFrontCamera = isFrontCamera;
     if (remoteHasVideo != null) _remoteHasVideo = remoteHasVideo;
+    if (localRenderer != null) _localRenderer = localRenderer;
     if (remoteRenderer != null) _remoteRenderer = remoteRenderer;
     notifyListeners();
   }
@@ -122,6 +143,8 @@ class ActiveCallController extends ChangeNotifier {
     _session = null;
     _isMinimized = false;
     _onEndRequested = null;
+    _onToggleMuteRequested = null;
+    _localRenderer = null;
     _remoteRenderer = null;
     _remoteHasVideo = false;
     notifyListeners();
@@ -144,22 +167,44 @@ class _ActiveCallHostState extends State<ActiveCallHost>
     with WidgetsBindingObserver {
   final _controller = ActiveCallController.instance;
   Offset? _bubbleOffset;
+  bool _isDragging = false;
+  int _lastSessionToken = -1;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    SystemPipService.ensureInitialized();
+    SystemPipService.isInSystemPip.addListener(_onPipChanged);
     _controller.addListener(_onCallChanged);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    SystemPipService.isInSystemPip.removeListener(_onPipChanged);
     _controller.removeListener(_onCallChanged);
+    unawaited(SystemPipService.setCallActive(active: false, isVideo: false));
     super.dispose();
   }
 
+  void _onPipChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _onCallChanged() {
+    if (_controller.sessionToken != _lastSessionToken) {
+      _lastSessionToken = _controller.sessionToken;
+      _bubbleOffset = null;
+      _isDragging = false;
+    }
+    unawaited(
+      SystemPipService.setCallActive(
+        active: _controller.hasActiveCall,
+        isVideo: (_controller.session?.isVideo ?? false) ||
+            _controller.isVideoEnabled,
+      ),
+    );
     if (mounted) setState(() {});
   }
 
@@ -176,29 +221,43 @@ class _ActiveCallHostState extends State<ActiveCallHost>
   @override
   Widget build(BuildContext context) {
     final session = _controller.session;
-    final isMinimized = _controller.isMinimized;
+    final inSystemPip = SystemPipService.isInSystemPip.value;
+    // While Android is in System PiP over the Home screen, show CallScreen full-bleed
+    // inside the tiny OS PiP window rather than an in-app card over chat.
+    final isMinimized = _controller.isMinimized && !inSystemPip;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final padding = MediaQuery.viewPaddingOf(context);
         final isDesktop = constraints.maxWidth >= 768;
-        final isVideoCard = _controller.isVideoEnabled &&
-            _controller.remoteHasVideo &&
-            _controller.remoteRenderer != null;
-        final cardWidth = isVideoCard ? (isDesktop ? 216.0 : 112.0) : 212.0;
-        final cardHeight = isVideoCard ? (isDesktop ? 128.0 : 156.0) : 58.0;
+        final isVideoCard = session != null &&
+            (session.isVideo ||
+                _controller.isVideoEnabled ||
+                _controller.remoteHasVideo);
+        final cardWidth = isVideoCard ? (isDesktop ? 280.0 : 132.0) : 212.0;
+        final cardHeight = isVideoCard ? (isDesktop ? 172.0 : 188.0) : 58.0;
 
-        final minX = 8.0;
-        final maxX = (constraints.maxWidth - cardWidth - 8.0)
+        final edgeMargin = isDesktop ? 18.0 : 10.0;
+        final minX = edgeMargin;
+        final maxX = (constraints.maxWidth - cardWidth - edgeMargin)
             .clamp(minX, double.infinity);
-        final minY = padding.top + 8.0;
-        final maxY =
-            (constraints.maxHeight - cardHeight - padding.bottom - 8.0)
-                .clamp(minY, double.infinity);
+        final minY = padding.top + (isDesktop ? 18.0 : 58.0);
+        final bottomReserve = padding.bottom + (isDesktop ? 76.0 : 68.0);
+        final maxY = (constraints.maxHeight - cardHeight - bottomReserve)
+            .clamp(minY, double.infinity);
 
-        final current = _bubbleOffset ?? Offset(maxX, minY + 56.0);
+        // Messenger-style default anchor:
+        // - Mobile: top-right just below the chat header (leaves keyboard & chat clear)
+        // - Desktop web: bottom-right floating mini-window above the composer
+        final defaultOffset = isDesktop
+            ? Offset(maxX, maxY)
+            : Offset(maxX, minY);
+        final current = _bubbleOffset ?? defaultOffset;
         final clampedX = current.dx.clamp(minX, maxX);
         final clampedY = current.dy.clamp(minY, maxY);
+        final showingRemoteVideoInCard = isVideoCard &&
+            _controller.remoteHasVideo &&
+            _controller.remoteRenderer != null;
 
         return Stack(
           children: [
@@ -234,10 +293,11 @@ class _ActiveCallHostState extends State<ActiveCallHost>
               ),
 
             // Keep remote audio renderer active (not Offstage) while minimized
-            // so Web / iOS Safari never mutes audio when switching back to chat.
+            // whenever the floating card isn't already displaying remoteRenderer
+            // so Web / iOS Safari never silences call audio.
             if (session != null &&
                 isMinimized &&
-                !isVideoCard &&
+                !showingRemoteVideoInCard &&
                 _controller.remoteRenderer != null)
               Positioned(
                 left: 0,
@@ -252,14 +312,19 @@ class _ActiveCallHostState extends State<ActiveCallHost>
                 ),
               ),
 
-            // Draggable floating bubble / PiP card (direct child of Stack so
-            // Positioned coordinates work correctly and never stick at top-left).
+            // Messenger-style draggable floating video window / audio pill with
+            // smooth magnetic edge-snapping on release.
             if (session != null && isMinimized)
-              Positioned(
+              AnimatedPositioned(
+                duration: _isDragging
+                    ? Duration.zero
+                    : const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
                 left: clampedX,
                 top: clampedY,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
+                  onPanStart: (_) => setState(() => _isDragging = true),
                   onPanUpdate: (details) {
                     setState(() {
                       _bubbleOffset = Offset(
@@ -268,6 +333,15 @@ class _ActiveCallHostState extends State<ActiveCallHost>
                       );
                     });
                   },
+                  onPanEnd: (_) {
+                    final midX = (minX + maxX) / 2;
+                    final snapX = clampedX < midX ? minX : maxX;
+                    setState(() {
+                      _isDragging = false;
+                      _bubbleOffset = Offset(snapX, clampedY);
+                    });
+                  },
+                  onPanCancel: () => setState(() => _isDragging = false),
                   onTap: _controller.maximize,
                   child: Material(
                     color: Colors.transparent,
@@ -275,9 +349,24 @@ class _ActiveCallHostState extends State<ActiveCallHost>
                         ? _FloatingVideoCard(
                             width: cardWidth,
                             height: cardHeight,
+                            isDesktop: isDesktop,
                             partnerName: session.partnerName,
-                            duration: _controller.formattedDuration,
-                            renderer: _controller.remoteRenderer!,
+                            subtitle: _controller.formattedDuration != '00:00'
+                                ? _controller.formattedDuration
+                                : _controller.statusText,
+                            isMuted: _controller.isMuted,
+                            isVideoEnabled: _controller.isVideoEnabled,
+                            isFrontCamera: _controller.isFrontCamera,
+                            remoteHasVideo: _controller.remoteHasVideo,
+                            remoteRenderer: _controller.remoteRenderer,
+                            localRenderer: _controller.localRenderer,
+                            onExpand: _controller.maximize,
+                            onPopOut: SystemPipService.canPopOut
+                                ? () => unawaited(
+                                      SystemPipService.enterPopOutPip(),
+                                    )
+                                : null,
+                            onToggleMute: _controller.requestToggleMute,
                             onEnd: _controller.requestEnd,
                           )
                         : _FloatingAudioPill(
@@ -405,89 +494,274 @@ class _FloatingVideoCard extends StatelessWidget {
   const _FloatingVideoCard({
     required this.width,
     required this.height,
+    required this.isDesktop,
     required this.partnerName,
-    required this.duration,
-    required this.renderer,
+    required this.subtitle,
+    required this.isMuted,
+    required this.isVideoEnabled,
+    required this.isFrontCamera,
+    required this.remoteHasVideo,
+    required this.remoteRenderer,
+    required this.localRenderer,
+    required this.onExpand,
+    required this.onToggleMute,
     required this.onEnd,
+    this.onPopOut,
   });
 
   final double width;
   final double height;
+  final bool isDesktop;
   final String partnerName;
-  final String duration;
-  final RTCVideoRenderer renderer;
+  final String subtitle;
+  final bool isMuted;
+  final bool isVideoEnabled;
+  final bool isFrontCamera;
+  final bool remoteHasVideo;
+  final RTCVideoRenderer? remoteRenderer;
+  final RTCVideoRenderer? localRenderer;
+  final VoidCallback onExpand;
+  final VoidCallback? onPopOut;
+  final VoidCallback onToggleMute;
   final VoidCallback onEnd;
 
   @override
   Widget build(BuildContext context) {
+    final showRemote = remoteHasVideo && remoteRenderer != null;
+    final showLocalMini = isVideoEnabled && localRenderer != null;
+    final miniW = isDesktop ? 76.0 : 42.0;
+    final miniH = isDesktop ? 52.0 : 58.0;
+
     return Container(
       width: width,
       height: height,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: TalkuColors.darkSurface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: TalkuColors.darkBorder),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.14),
+          width: 1,
+        ),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x73000000),
-            offset: Offset(0, 8),
-            blurRadius: 22,
+            color: Color(0x88000000),
+            offset: Offset(0, 10),
+            blurRadius: 26,
           ),
         ],
       ),
       child: Stack(
         children: [
+          // Main remote video (or partner avatar fallback while connecting)
           Positioned.fill(
-            child: RTCVideoView(
-              renderer,
-              objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-            ),
+            child: showRemote
+                ? RTCVideoView(
+                    remoteRenderer!,
+                    objectFit:
+                        RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                  )
+                : Container(
+                    color: TalkuColors.darkCanvas,
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TalkuAvatar(
+                            name: partnerName,
+                            radius: isDesktop ? 28 : 24,
+                            isOnline: true,
+                            showOnlineDot: true,
+                            dotBorderColor: TalkuColors.darkCanvas,
+                          ),
+                          const SizedBox(height: 6),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: Text(
+                              partnerName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: TalkuColors.darkPrimaryInk,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
           ),
-          Positioned(
-            right: 6,
-            top: 6,
-            child: GestureDetector(
-              onTap: onEnd,
+
+          // Messenger-style mini self-camera PiP tucked inside top-right corner
+          if (showLocalMini)
+            Positioned(
+              right: 8,
+              top: 8,
               child: Container(
-                width: 26,
-                height: 26,
-                decoration: const BoxDecoration(
-                  color: TalkuColors.coralRed,
-                  shape: BoxShape.circle,
+                width: miniW,
+                height: miniH,
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color: TalkuColors.darkSubtleSurface,
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.35),
+                    width: 1,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x66000000),
+                      blurRadius: 8,
+                    ),
+                  ],
                 ),
-                child: const Icon(
-                  Icons.call_end_rounded,
-                  size: 14,
-                  color: Colors.white,
+                child: RTCVideoView(
+                  localRenderer!,
+                  mirror: isFrontCamera,
+                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                 ),
               ),
             ),
-          ),
+
+          // Top-left live timer pill (on desktop also shows partner name)
           Positioned(
-            left: 6,
-            right: 6,
-            bottom: 6,
+            left: 8,
+            top: 8,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
               decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.58),
-                borderRadius: BorderRadius.circular(8),
+                color: Colors.black.withValues(alpha: 0.56),
+                borderRadius: BorderRadius.circular(10),
               ),
-              child: Text(
-                duration,
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                  fontFeatures: [FontFeature.tabularFigures()],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: const BoxDecoration(
+                      color: TalkuColors.signalMint,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    isDesktop ? '$partnerName · $subtitle' : subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // Bottom gradient scrim + quick controls (Mute, Expand, End)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Container(
+              padding: EdgeInsets.fromLTRB(
+                8,
+                16,
+                8,
+                isDesktop ? 8 : 7,
+              ),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.transparent,
+                    Colors.black.withValues(alpha: 0.72),
+                  ],
                 ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  _MiniCallAction(
+                    icon: isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                    tooltip: isMuted ? 'Unmute' : 'Mute',
+                    background: isMuted
+                        ? Colors.white
+                        : Colors.white.withValues(alpha: 0.2),
+                    foreground: isMuted
+                        ? TalkuColors.pineCharcoal
+                        : Colors.white,
+                    onTap: onToggleMute,
+                  ),
+                  if (onPopOut != null)
+                    _MiniCallAction(
+                      icon: Icons.picture_in_picture_rounded,
+                      tooltip: 'Pop out video window',
+                      background: Colors.white.withValues(alpha: 0.2),
+                      foreground: Colors.white,
+                      onTap: onPopOut!,
+                    ),
+                  _MiniCallAction(
+                    icon: Icons.open_in_full_rounded,
+                    tooltip: 'Expand call',
+                    background: Colors.white.withValues(alpha: 0.2),
+                    foreground: Colors.white,
+                    onTap: onExpand,
+                  ),
+                  _MiniCallAction(
+                    icon: Icons.call_end_rounded,
+                    tooltip: 'End call',
+                    background: TalkuColors.coralRed,
+                    foreground: Colors.white,
+                    onTap: onEnd,
+                  ),
+                ],
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _MiniCallAction extends StatelessWidget {
+  const _MiniCallAction({
+    required this.icon,
+    required this.tooltip,
+    required this.background,
+    required this.foreground,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final Color background;
+  final Color foreground;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: tooltip,
+      button: true,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 30,
+          height: 30,
+          decoration: BoxDecoration(
+            color: background,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon, size: 15, color: foreground),
+        ),
       ),
     );
   }

@@ -45,12 +45,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Active now'), findsOneWidget);
 
-    // 4. Send a message
-    await tester.enterText(find.byType(TextField), 'Hello Talku!');
+    // 4. Open inline Emoji Picker, insert emoji, and send message
+    await tester.tap(find.byTooltip('Emoji'));
+    await tester.pumpAndSettle();
+    expect(find.text('Smileys'), findsOneWidget);
+    await tester.tap(find.text('😀').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Hello Talku! 😀');
     await tester.pump();
     await tester.tap(find.byIcon(Icons.send_rounded));
     await tester.pumpAndSettle();
-    expect(find.text('Hello Talku!'), findsOneWidget);
+    expect(find.text('Hello Talku! 😀'), findsOneWidget);
 
     // 5. Open Audio Call -> Minimize to floating pill -> Maximize -> End Call
     await tester.tap(find.byTooltip('Audio Call'));
@@ -114,7 +119,22 @@ void main() {
     expect(find.byTooltip('Switch to Picture-in-Picture'), findsOneWidget);
     expect(find.text('Camera preview (Front)'), findsOneWidget);
 
-    await tester.tap(find.byIcon(Icons.call_end_rounded));
+    // Minimize into Messenger-style floating video window on desktop web
+    await tester.tap(find.byTooltip('Minimize call'));
+    await tester.pumpAndSettle();
+    final expandFinder = find.bySemanticsLabel('Expand call');
+    expect(expandFinder, findsOneWidget);
+    final expandPos = tester.getTopLeft(expandFinder);
+    // Floating video window sits in the bottom-right quadrant on desktop
+    expect(expandPos.dx, greaterThan(900));
+    expect(expandPos.dy, greaterThan(500));
+
+    // Toggle mute right from the floating video window, then end call
+    await tester.tap(find.bySemanticsLabel('Mute'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Unmute'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('End call'));
     await tester.pumpAndSettle();
 
     // Switch to Connect tab on left rail

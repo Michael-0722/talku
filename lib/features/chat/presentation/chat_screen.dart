@@ -21,6 +21,7 @@ import 'package:talku/features/chat/data/chat_sound_service.dart';
 import 'package:talku/features/chat/data/presence_service.dart';
 import 'package:talku/features/chat/domain/chat_message.dart';
 import 'package:talku/features/chat/presentation/chat_info_screen.dart';
+import 'package:talku/features/chat/presentation/emoji_picker_panel.dart';
 import 'package:talku/features/chat/presentation/media_viewer_screen.dart';
 import 'package:talku/features/chat/presentation/voice_note_widgets.dart';
 import 'package:talku/services/supabase_service.dart';
@@ -48,6 +49,7 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final _textController = TextEditingController();
   final _scrollController = ScrollController();
+  late final FocusNode _composerFocusNode;
   final _chatRepo = ChatRepository();
   final _soundService = ChatSoundService();
   final _callRepo = CallRepository();
@@ -58,6 +60,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   RealtimeChannel? _messagesChannel;
   RealtimeChannel? _callsChannel;
+  RealtimeChannel? _reactionsChannel;
+  RealtimeChannel? _settingsChannel;
+  bool _showEmojiPicker = false;
   StreamSubscription<PlayerState>? _playerSub;
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration?>? _durationSub;
@@ -102,11 +107,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _composerFocusNode = FocusNode(onKeyEvent: _handleComposerKeyEvent);
     _messages = _isLive ? [] : List<ChatMessage>.from(_demoMessages);
     if (widget.partnerId != null) {
       final savedDraft = ChatRepository.getDraft(widget.partnerId!);
       if (savedDraft.isNotEmpty) {
         _textController.text = savedDraft;
+      }
+      final cachedCustom =
+          ChatRepository.getCachedCustomization(widget.partnerId!);
+      if (cachedCustom != null) {
+        _applyCustomization(cachedCustom);
+      }
+      final cachedReactions =
+          ChatRepository.getCachedReactions(widget.partnerId!);
+      if (cachedReactions != null) {
+        _reactions.addAll(cachedReactions);
       }
     }
     _textController.addListener(_persistDraft);
@@ -207,6 +223,68 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  KeyEventResult _handleComposerKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final isEnter = event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter) return KeyEventResult.ignored;
+    // Shift+Enter inserts a newline; plain Enter sends immediately (desktop/web).
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (_textController.text.trim().isNotEmpty) {
+      unawaited(_sendText());
+    }
+    return KeyEventResult.handled;
+  }
+
+  void _insertEmoji(String emoji) {
+    final text = _textController.text;
+    final sel = _textController.selection;
+    final start = sel.isValid && sel.start >= 0 ? sel.start : text.length;
+    final end = sel.isValid && sel.end >= 0 ? sel.end : text.length;
+    final updated = text.replaceRange(start, end, emoji);
+    _textController.value = TextEditingValue(
+      text: updated,
+      selection: TextSelection.collapsed(offset: start + emoji.length),
+    );
+    setState(() {});
+  }
+
+  void _applyCustomization(ConversationCustomization custom) {
+    if (custom.themeColorValue != null) {
+      _chatThemeColor = Color(custom.themeColorValue!);
+    }
+    if (custom.quickEmoji != null && custom.quickEmoji!.isNotEmpty) {
+      _quickEmoji = custom.quickEmoji!;
+    }
+    if (custom.nickname != null && custom.nickname!.trim().isNotEmpty) {
+      _partnerDisplayName = custom.nickname!.trim();
+    }
+    _isMuted = custom.isMuted;
+  }
+
+  void _toggleReaction(ChatMessage msg, String emoji) {
+    final existing = _reactions[msg.id];
+    final next = existing == emoji ? null : emoji;
+    setState(() {
+      if (next == null) {
+        _reactions.remove(msg.id);
+      } else {
+        _reactions[msg.id] = next;
+      }
+      _selectedMessage = null;
+    });
+    if (_isLive && widget.partnerId != null) {
+      ChatRepository.setCachedReactions(widget.partnerId!, _reactions);
+      if (msg.type != ChatMessageType.callEvent) {
+        unawaited(
+          _chatRepo.setMessageReaction(messageId: msg.id, emoji: next),
+        );
+      }
+    }
+  }
+
   void _persistDraft() {
     final partnerId = widget.partnerId;
     if (partnerId == null) return;
@@ -234,9 +312,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final results = await Future.wait<dynamic>([
         _chatRepo.fetchMessages(partnerId: partnerId),
         _callRepo.fetchCallHistory(partnerId: partnerId),
+        _chatRepo.fetchCustomization(partnerId),
       ]);
       final history = results[0] as List<ChatMessage>;
       final calls = results[1] as List<Map<String, dynamic>>;
+      final custom = results[2] as ConversationCustomization;
+      final msgIds = history.map((m) => m.id).toList();
+      final reactions = await _chatRepo.fetchReactions(partnerId, msgIds);
       final callEvents =
           calls.map((row) => _mapCallRowToMessage(row, myId)).toList();
 
@@ -260,6 +342,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         setState(() {
           _messages = combined;
           _loadError = null;
+          _applyCustomization(custom);
+          _reactions
+            ..clear()
+            ..addAll(reactions);
         });
         if (!silent) _jumpToBottom();
       }
@@ -307,7 +393,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ChatRepository.setCachedMessages(partnerId, _messages);
         _scrollToBottom();
         if (!msg.isMe) {
-          unawaited(_soundService.playReceive());
+          if (!_isMuted) unawaited(_soundService.playReceive());
           _chatRepo.markConversationRead(partnerId);
         }
       },
@@ -339,6 +425,33 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _callsChannel = _callRepo.subscribeToPartnerCalls(
       partnerId: partnerId,
       onChanged: _refreshCallHistory,
+    );
+
+    _reactionsChannel = _chatRepo.subscribeToReactions(
+      partnerId: partnerId,
+      isTrackedMessage: (msgId) => _messages.any((m) => m.id == msgId),
+      onChanged: (msgId, emoji) {
+        if (!mounted) return;
+        setState(() {
+          if (emoji == null || emoji.isEmpty) {
+            _reactions.remove(msgId);
+          } else {
+            _reactions[msgId] = emoji;
+          }
+        });
+        ChatRepository.setCachedReactions(partnerId, _reactions);
+      },
+    );
+
+    _settingsChannel = _chatRepo.subscribeToSharedSettings(
+      partnerId: partnerId,
+      onChanged: (colorVal, emoji) {
+        if (!mounted) return;
+        setState(() {
+          if (colorVal != null) _chatThemeColor = Color(colorVal);
+          if (emoji != null && emoji.isNotEmpty) _quickEmoji = emoji;
+        });
+      },
     );
 
     _presenceService.joinTypingChannel(
@@ -396,8 +509,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _ampTimer?.cancel();
     unawaited(SupabaseService.removeChannel(_messagesChannel));
     unawaited(SupabaseService.removeChannel(_callsChannel));
+    unawaited(SupabaseService.removeChannel(_reactionsChannel));
+    unawaited(SupabaseService.removeChannel(_settingsChannel));
     _messagesChannel = null;
     _callsChannel = null;
+    _reactionsChannel = null;
+    _settingsChannel = null;
     unawaited(_presenceService.leaveTyping());
     _playerSub?.cancel();
     _positionSub?.cancel();
@@ -405,6 +522,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _audioPlayer.dispose();
     _audioRecorder.dispose();
     unawaited(_soundService.dispose());
+    _composerFocusNode.dispose();
     _textController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -947,10 +1065,54 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           themeColor: _chatThemeColor,
           quickEmoji: _quickEmoji,
           isMuted: _isMuted,
-          onThemeChanged: (c) => setState(() => _chatThemeColor = c),
-          onEmojiChanged: (e) => setState(() => _quickEmoji = e),
-          onNicknameChanged: (n) => setState(() => _partnerDisplayName = n),
-          onMuteChanged: (m) => setState(() => _isMuted = m),
+          onThemeChanged: (c) {
+            setState(() => _chatThemeColor = c);
+            if (_isLive && widget.partnerId != null) {
+              unawaited(
+                _chatRepo.saveSharedSettings(
+                  partnerId: widget.partnerId!,
+                  themeColorValue: c.toARGB32(),
+                  quickEmoji: _quickEmoji,
+                ),
+              );
+            }
+          },
+          onEmojiChanged: (e) {
+            setState(() => _quickEmoji = e);
+            if (_isLive && widget.partnerId != null) {
+              unawaited(
+                _chatRepo.saveSharedSettings(
+                  partnerId: widget.partnerId!,
+                  themeColorValue: _chatThemeColor.toARGB32(),
+                  quickEmoji: e,
+                ),
+              );
+            }
+          },
+          onNicknameChanged: (n) {
+            setState(() => _partnerDisplayName = n);
+            if (_isLive && widget.partnerId != null) {
+              unawaited(
+                _chatRepo.savePersonalPrefs(
+                  partnerId: widget.partnerId!,
+                  nickname: n,
+                  isMuted: _isMuted,
+                ),
+              );
+            }
+          },
+          onMuteChanged: (m) {
+            setState(() => _isMuted = m);
+            if (_isLive && widget.partnerId != null) {
+              unawaited(
+                _chatRepo.savePersonalPrefs(
+                  partnerId: widget.partnerId!,
+                  nickname: _partnerDisplayName,
+                  isMuted: m,
+                ),
+              );
+            }
+          },
           onStartCall: _startCall,
         ),
       ),
@@ -1195,12 +1357,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                         children: [
                                           for (final emoji in _reactionEmojis)
                                             InkWell(
-                                              onTap: () {
-                                                setState(() {
-                                                  _reactions[msg.id] = emoji;
-                                                  _selectedMessage = null;
-                                                });
-                                              },
+                                              onTap: () =>
+                                                  _toggleReaction(msg, emoji),
                                               borderRadius:
                                                   BorderRadius.circular(18),
                                               child: Padding(
@@ -1277,6 +1435,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       ),
           ),
           _buildComposer(context, surface),
+          if (_showEmojiPicker && !_isRecording && _selectedMessage == null)
+            EmojiPickerPanel(
+              accentColor: _chatThemeColor,
+              onEmojiSelected: _insertEmoji,
+            ),
         ],
       ),
     );
@@ -1432,8 +1595,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           child: IconButton(
                             tooltip: 'Record Voice Note',
                             padding: EdgeInsets.zero,
-                            onPressed:
-                                _isUploadingMedia ? null : _toggleRecording,
+                            onPressed: _isUploadingMedia
+                                ? null
+                                : () {
+                                    if (_showEmojiPicker) {
+                                      setState(() => _showEmojiPicker = false);
+                                    }
+                                    _toggleRecording();
+                                  },
                             icon: Icon(
                               Icons.mic_none_rounded,
                               size: 22,
@@ -1441,12 +1610,45 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
+                        SizedBox(
+                          width: 36,
+                          height: 38,
+                          child: IconButton(
+                            tooltip: 'Emoji',
+                            padding: EdgeInsets.zero,
+                            onPressed: () {
+                              setState(
+                                () => _showEmojiPicker = !_showEmojiPicker,
+                              );
+                            },
+                            icon: Icon(
+                              _showEmojiPicker
+                                  ? Icons.keyboard_alt_outlined
+                                  : Icons.sentiment_satisfied_alt_rounded,
+                              size: 21,
+                              color: _showEmojiPicker
+                                  ? _chatThemeColor
+                                  : surface.mutedText,
+                            ),
+                          ),
+                        ),
                         const SizedBox(width: 4),
                         Expanded(
                           child: TextField(
                             controller: _textController,
-                            textInputAction: TextInputAction.send,
+                            focusNode: _composerFocusNode,
+                            keyboardType: TextInputType.multiline,
+                            minLines: 1,
+                            maxLines: 5,
+                            textInputAction: kIsWeb
+                                ? TextInputAction.newline
+                                : TextInputAction.send,
                             onSubmitted: (_) => _sendText(),
+                            onTap: () {
+                              if (_showEmojiPicker) {
+                                setState(() => _showEmojiPicker = false);
+                              }
+                            },
                             style: const TextStyle(fontSize: 14.5),
                             onChanged: (val) {
                               if (val.length > _lastDraftLength) {
