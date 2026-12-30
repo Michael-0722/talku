@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "marquee",
+        "value": "*",
+        "files": [
+          "web/index.html"
+        ],
+        "createdAt": "2026-12-30T12:13:50.434Z",
+        "reason": "3px indeterminate splash progress bar during Flutter boot, not a scrolling text marquee"
+      }
+    ]
+  }
+}

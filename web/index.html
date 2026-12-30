@@ -57,37 +57,102 @@
       position: fixed;
       inset: 0;
       display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
+      gap: 14px;
       background: #FFFFFF;
+      color: #111315;
+      transition: opacity 220ms ease-out;
     }
     @media (prefers-color-scheme: dark) {
       .talku-loader {
         background: #0E1012;
+        color: #F3F4F6;
       }
     }
-    .talku-mark {
-      width: 44px;
-      height: 44px;
-      border-radius: 14px;
-      background: #008F4C;
-      opacity: 0.9;
-      animation: talku-pulse 1.4s ease-in-out infinite;
+    .talku-loader.is-done {
+      opacity: 0;
+      pointer-events: none;
     }
-    @keyframes talku-pulse {
-      0%, 100% { opacity: 0.85; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.95); }
+    .talku-brand {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .talku-wordmark {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      line-height: 1;
+    }
+    .talku-wordmark span {
+      color: #008F4C;
+    }
+    @media (prefers-color-scheme: dark) {
+      .talku-wordmark span {
+        color: #00B862;
+      }
+    }
+    .talku-track {
+      width: 148px;
+      height: 3px;
+      border-radius: 999px;
+      background: #E7EAEE;
+      overflow: hidden;
+      position: relative;
+      margin-top: 4px;
+    }
+    @media (prefers-color-scheme: dark) {
+      .talku-track {
+        background: #252A30;
+      }
+    }
+    .talku-bar {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 44%;
+      border-radius: 999px;
+      background: #008F4C;
+      animation: talku-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    @media (prefers-color-scheme: dark) {
+      .talku-bar {
+        background: #00B862;
+      }
+    }
+    @keyframes talku-slide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(250%); }
     }
   </style>
 </head>
 <body>
   <div class="talku-loader" id="talku-loader" aria-label="Loading Talku">
-    <div class="talku-mark"></div>
+    <div class="talku-brand">
+      <svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <path d="M32 11C18.745 11 8 20.178 8 31.5C8 36.9 10.45 41.81 14.45 45.45L11.5 53.5L20.6 50.3C24.05 51.72 27.92 52.5 32 52.5C45.255 52.5 56 43.322 56 32C56 20.678 45.255 11 32 11Z" fill="#00C46A"/>
+        <ellipse cx="19.5" cy="34.5" rx="3.2" ry="2" fill="#FF8FA3" opacity="0.85"/>
+        <ellipse cx="44.5" cy="34.5" rx="3.2" ry="2" fill="#FF8FA3" opacity="0.85"/>
+        <circle cx="24" cy="29.5" r="3.3" fill="#0D2621"/>
+        <circle cx="25.1" cy="28.3" r="1.1" fill="#FFFFFF"/>
+        <path d="M37 30.2C38.2 27.8 41.8 27.8 43 30.2" stroke="#0D2621" stroke-width="2.8" stroke-linecap="round"/>
+        <path d="M28.5 35.5C30 38 34 38 35.5 35.5" stroke="#0D2621" stroke-width="2.6" stroke-linecap="round"/>
+      </svg>
+      <div class="talku-wordmark">Talk<span>u</span></div>
+    </div>
+    <div class="talku-track" role="progressbar" aria-label="Loading">
+      <div class="talku-bar"></div>
+    </div>
   </div>
   <script>
     window.addEventListener('flutter-first-frame', function () {
       var loader = document.getElementById('talku-loader');
-      if (loader) loader.remove();
+      if (!loader) return;
+      loader.classList.add('is-done');
+      setTimeout(function () { loader.remove(); }, 240);
     });
   </script>
   <script src="flutter_bootstrap.js" async></script>
