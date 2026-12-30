@@ -90,7 +90,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Desktop login view is visible
-    expect(find.text('Private chat and calls.'), findsOneWidget);
+    expect(find.textContaining('Direct chat and calls'), findsOneWidget);
 
     await tester.enterText(
       find.widgetWithText(TextFormField, 'Email'),
@@ -152,6 +152,6 @@ void main() {
     );
     await tester.tap(find.text('Sign Out'));
     await tester.pumpAndSettle();
-    expect(find.text('Private chat and calls.'), findsOneWidget);
+    expect(find.textContaining('Direct chat and calls'), findsOneWidget);
   });
 }
