@@ -3,7 +3,6 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:talku/core/theme/talku_colors.dart';
 import 'package:talku/core/theme/theme_controller.dart';
-import 'package:talku/core/widgets/talku_avatar.dart';
 import 'package:talku/features/auth/data/auth_repository.dart';
 import 'package:talku/services/supabase_service.dart';
 
@@ -192,14 +191,14 @@ class _LoginScreenState extends State<LoginScreen> {
                     vertical: 16,
                   ),
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 960),
+                    constraints: const BoxConstraints(maxWidth: 880),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         Expanded(
                           child: Padding(
-                            padding: const EdgeInsets.only(right: 56),
+                            padding: const EdgeInsets.only(right: 64),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisSize: MainAxisSize.min,
@@ -207,48 +206,31 @@ class _LoginScreenState extends State<LoginScreen> {
                                 Text(
                                   'Direct chat and calls,\nwithout the noise.',
                                   style: TextStyle(
-                                    fontSize: 34,
+                                    fontSize: 36,
                                     height: 1.15,
                                     fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.8,
+                                    letterSpacing: -0.9,
                                     color: scheme.onSurface,
                                   ),
                                 ),
-                                const SizedBox(height: 12),
+                                const SizedBox(height: 14),
                                 Text(
-                                  'Fast messages, voice notes, and HD video calls across your phone and browser.',
+                                  'Private messages, voice notes, and HD calls on your phone or browser.',
                                   style: TextStyle(
-                                    fontSize: 15,
-                                    height: 1.48,
+                                    fontSize: 15.5,
+                                    height: 1.5,
                                     color: surface.mutedText,
                                   ),
                                 ),
-                                const SizedBox(height: 28),
-                                _DesktopChatPreview(
-                                  surface: surface,
-                                  isDark: isDark,
-                                  accent: accent,
-                                ),
-                                const SizedBox(height: 24),
-                                _IntroHighlightRow(
-                                  icon: Icons.chat_bubble_outline_rounded,
-                                  text: 'Instant messages, reactions & voice notes',
-                                  muted: surface.mutedText,
-                                  accent: accent,
-                                ),
-                                const SizedBox(height: 10),
-                                _IntroHighlightRow(
-                                  icon: Icons.videocam_outlined,
-                                  text: 'HD audio & video calls with floating Picture-in-Picture',
-                                  muted: surface.mutedText,
-                                  accent: accent,
-                                ),
-                                const SizedBox(height: 10),
-                                _IntroHighlightRow(
-                                  icon: Icons.devices_outlined,
-                                  text: 'Synced seamlessly between mobile and desktop web',
-                                  muted: surface.mutedText,
-                                  accent: accent,
+                                const SizedBox(height: 22),
+                                Text(
+                                  'Web  ·  iOS  ·  Android',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    letterSpacing: 0.2,
+                                    color: accent,
+                                  ),
                                 ),
                               ],
                             ),
@@ -489,217 +471,5 @@ class _LoginScreenState extends State<LoginScreen> {
                     ],
                   ),
                 );
-  }
-}
-
-class _DesktopChatPreview extends StatelessWidget {
-  const _DesktopChatPreview({
-    required this.surface,
-    required this.isDark,
-    required this.accent,
-  });
-
-  final TalkuSurfaceTheme surface;
-  final bool isDark;
-  final Color accent;
-
-  static const _waveBars = <double>[
-    0.35, 0.72, 0.55, 0.95, 0.62, 0.45, 0.85, 0.65, 0.4, 0.78, 0.5, 0.32,
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 410),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-      decoration: BoxDecoration(
-        color: isDark ? TalkuColors.darkSurface : Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: surface.border),
-        boxShadow: isDark
-            ? null
-            : const [
-                BoxShadow(
-                  color: Color(0x0A111315),
-                  offset: Offset(0, 6),
-                  blurRadius: 18,
-                ),
-              ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              const TalkuAvatar(
-                name: 'Maya',
-                radius: 15,
-                isOnline: true,
-                showOnlineDot: true,
-              ),
-              const SizedBox(width: 9),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Maya',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                  Text(
-                    'Active now',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: accent,
-                    ),
-                  ),
-                ],
-              ),
-              const Spacer(),
-              Icon(Icons.phone_outlined, size: 17, color: surface.mutedText),
-              const SizedBox(width: 12),
-              Icon(Icons.videocam_outlined, size: 18, color: surface.mutedText),
-            ],
-          ),
-          Divider(height: 20, color: surface.border),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: surface.incomingBubble,
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  topRight: Radius.circular(16),
-                  bottomRight: Radius.circular(16),
-                  bottomLeft: Radius.circular(4),
-                ),
-              ),
-              child: Text(
-                'Free for a quick call tonight?',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: surface.incomingText,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerRight,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: surface.outgoingBubble,
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  topRight: Radius.circular(16),
-                  bottomLeft: Radius.circular(16),
-                  bottomRight: Radius.circular(4),
-                ),
-              ),
-              child: Text(
-                'Yep, give me two minutes!',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: surface.outgoingText,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 3),
-          Align(
-            alignment: Alignment.centerRight,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-              decoration: BoxDecoration(
-                color: surface.outgoingBubble,
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  topRight: Radius.circular(4),
-                  bottomLeft: Radius.circular(16),
-                  bottomRight: Radius.circular(16),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.play_arrow_rounded,
-                    size: 17,
-                    color: Colors.white,
-                  ),
-                  const SizedBox(width: 6),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      for (final h in _waveBars)
-                        Container(
-                          width: 2.5,
-                          height: 4 + (h * 12),
-                          margin: const EdgeInsets.symmetric(horizontal: 1.4),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.88),
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    '0:08',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                      color: Colors.white,
-                      fontFeatures: [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _IntroHighlightRow extends StatelessWidget {
-  const _IntroHighlightRow({
-    required this.icon,
-    required this.text,
-    required this.muted,
-    required this.accent,
-  });
-
-  final IconData icon;
-  final String text;
-  final Color muted;
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, size: 17, color: accent),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            text,
-            style: TextStyle(
-              fontSize: 13.5,
-              color: muted,
-            ),
-          ),
-        ),
-      ],
-    );
   }
 }
